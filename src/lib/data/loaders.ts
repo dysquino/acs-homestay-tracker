@@ -4,7 +4,7 @@ import { toAmount, toCentavos } from "@/lib/finance";
 import { prisma } from "@/lib/prisma";
 import type { Booking, BookingRequest, CleaningRecord, Expense } from "@/lib/types";
 
-import { bookingFromDb, bookingRequestFromDb, cleaningFromDb, expenseFromDb } from "./mappers";
+import { bookingFromDb, bookingRequestFromDb, cleaningFromDb, dateToISO, expenseFromDb } from "./mappers";
 
 /**
  * The plain reads behind the list actions, without the access check — for
@@ -33,8 +33,27 @@ export async function loadExpenses(): Promise<Expense[]> {
 }
 
 export async function loadCleaning(): Promise<CleaningRecord[]> {
-  const rows = await prisma.cleaningSchedule.findMany({ orderBy: { date: "desc" } });
-  return rows.map(cleaningFromDb);
+  const rows = await prisma.cleaningSchedule.findMany({
+    orderBy: { date: "desc" },
+    include: {
+      expense: {
+        include: {
+          settlements: {
+            where: { status: "ACTIVE", settlementType: "CLEANER_PAYMENT" },
+            orderBy: { paidDate: "desc" },
+            take: 1,
+            select: { paidDate: true },
+          },
+        },
+      },
+    },
+  });
+  return rows.map((row) => ({
+    ...cleaningFromDb(row),
+    paidDate: row.expense?.settlements[0]
+      ? dateToISO(row.expense.settlements[0].paidDate)
+      : null,
+  }));
 }
 
 export async function loadPendingRequests(): Promise<BookingRequest[]> {

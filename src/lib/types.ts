@@ -262,6 +262,8 @@ export type CleaningRecord = {
   status: CleaningStatus;
   paymentAmount: number;
   paymentStatus: CleaningPaymentStatus;
+  /** Derived from the active cleaner-payout settlement, when one exists. */
+  paidDate?: ISODate | null;
   notes: string;
   createdBy: string;
 };

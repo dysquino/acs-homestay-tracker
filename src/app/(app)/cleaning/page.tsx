@@ -272,6 +272,7 @@ export default function CleaningPage() {
                         <>
                           <CleaningStatusBadge status={c.status} />
                           <CleaningPaymentBadge status={c.paymentStatus} />
+                          {c.paidDate ? <span>Paid {formatDate(c.paidDate)}</span> : null}
                         </>
                       }
                       action={c.paymentStatus === "unpaid" ? markPaidButton(c) : null}
@@ -332,7 +333,14 @@ export default function CleaningPage() {
                           {formatCurrency(c.paymentAmount)}
                         </Td>
                         <Td>
-                          <CleaningPaymentBadge status={c.paymentStatus} />
+                          <div className="flex flex-col items-start gap-1">
+                            <CleaningPaymentBadge status={c.paymentStatus} />
+                            {c.paidDate ? (
+                              <span className="whitespace-nowrap text-xs text-slate-500">
+                                {formatDate(c.paidDate)}
+                              </span>
+                            ) : null}
+                          </div>
                         </Td>
                         <Td align="right">
                           <RowActions
@@ -448,6 +456,14 @@ export default function CleaningPage() {
                   ),
                 },
                 { label: "Amount", value: <span className="font-semibold">{formatCurrency(selected.paymentAmount)}</span> },
+                ...(selected.paymentStatus === "paid"
+                  ? [{
+                      label: "Paid on",
+                      value: selected.paidDate
+                        ? formatDate(selected.paidDate)
+                        : <span className="text-slate-400">Not recorded</span>,
+                    }]
+                  : []),
                 { label: "Notes", value: selected.notes || <span className="text-slate-400">—</span> },
               ]
             : []
