@@ -1,9 +1,8 @@
 import type { CleaningSchedule } from "@prisma/client";
 
 /**
- * The expense a paid cleaning produces. Shared by the sync
- * (cleaning-expense.ts) and the CSV import (import.ts) — kept in its own
- * file, apart from the actual database write, so this pure formatting logic
+ * The expense a paid cleaning produces. Kept apart from the actual database
+ * write so this pure formatting logic
  * is unit-testable without a database (no `server-only` import here; only
  * a type from `@prisma/client`, erased at compile time).
  */

@@ -16,7 +16,7 @@ export type ItemAction =
   | { type: "link"; href: string; label: string }
   | { type: "markBookingPaid"; bookingId: string }
   | { type: "editBooking"; bookingId: string }
-  | { type: "editCleaning"; cleaningId: string }
+  | { type: "editCleaning"; cleaningId: string; label?: string }
   | { type: "markCleaningDone"; cleaningId: string }
   | { type: "markCleaningPaid"; cleaningId: string };
 
@@ -138,7 +138,18 @@ export function buildActionItems(input: ActionInput): ActionItem[] {
 
   for (const c of cleaning) {
     const who = c.cleanerName.trim();
-    if (c.status === "scheduled" && c.date < today) {
+    if (c.status === "scheduled" && c.date < today && !who) {
+      // A past date does not prove that cleaning happened. Review it so the
+      // owner can either assign someone or explicitly choose "Not required".
+      items.push({
+        id: `review-${c.id}`,
+        urgency: "overdue",
+        title: "Review past cleaning",
+        detail: `${shortDate(c.date)} (${relativeDay(c.date, today)}) · no cleaner assigned`,
+        action: { type: "editCleaning", cleaningId: c.id, label: "Review" },
+        sortKey: c.date,
+      });
+    } else if (c.status === "scheduled" && c.date < today) {
       // 5. The date has passed but nobody marked it done.
       items.push({
         id: `done-${c.id}`,

@@ -252,7 +252,7 @@ export function isBankPayer(paidBy: string): boolean {
 }
 
 export type CleaningStatus = "scheduled" | "completed";
-export type CleaningPaymentStatus = "paid" | "unpaid";
+export type CleaningPaymentStatus = "paid" | "unpaid" | "not_required";
 
 export type CleaningRecord = {
   id: string;
@@ -368,6 +368,7 @@ export const CLEANING_PAYMENT_STATUSES: {
 }[] = [
   { value: "unpaid", label: "Unpaid" },
   { value: "paid", label: "Paid" },
+  { value: "not_required", label: "Not required" },
 ];
 
 /** The physical room's readiness — shown as a colour-coded pill on the dashboard. */

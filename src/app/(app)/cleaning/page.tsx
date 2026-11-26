@@ -56,7 +56,7 @@ import {
 const PERIOD_PRESETS: PresetKey[] = ["thisMonth", "nextMonth", "lastMonth", "last3", "thisYear", "all"];
 
 export default function CleaningPage() {
-  const { cleaning, bookings, deleteCleaning } = useStore();
+  const { cleaning, bookings, updateCleaning, deleteCleaning } = useStore();
 
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<CleaningRecord | null>(null);
@@ -138,6 +138,33 @@ export default function CleaningPage() {
       Mark paid
     </Button>
   );
+
+  const noCleanerButton = (c: CleaningRecord) => (
+    <Button
+      size="sm"
+      variant="ghost"
+      className="text-slate-600 hover:bg-slate-100"
+      onClick={async () => {
+        try {
+          await updateCleaning(c.id, {
+            cleanerName: "",
+            status: "completed",
+            paymentAmount: 0,
+            paymentStatus: "not_required",
+          });
+        } catch {
+          alert("Couldn't close this cleaning. Please try again.");
+        }
+      }}
+    >
+      No cleaner needed
+    </Button>
+  );
+
+  const paymentAction = (c: CleaningRecord) => {
+    if (c.paymentStatus !== "unpaid") return null;
+    return c.cleanerName.trim() ? markPaidButton(c) : noCleanerButton(c);
+  };
 
   return (
     <>
@@ -275,7 +302,7 @@ export default function CleaningPage() {
                           {c.paidDate ? <span>Paid {formatDate(c.paidDate)}</span> : null}
                         </>
                       }
-                      action={c.paymentStatus === "unpaid" ? markPaidButton(c) : null}
+                      action={paymentAction(c)}
                     />
                   );
                   }),
@@ -350,16 +377,7 @@ export default function CleaningPage() {
                             }}
                             onDelete={() => setPendingDelete(c)}
                             extra={
-                              c.paymentStatus === "unpaid" ? (
-                                <Button
-                                  size="sm"
-                                  variant="ghost"
-                                  className="mr-1 text-emerald-700 hover:bg-emerald-50"
-                                  onClick={() => setPaying(c)}
-                                >
-                                  Mark paid
-                                </Button>
-                              ) : undefined
+                              c.paymentStatus === "unpaid" ? paymentAction(c) : undefined
                             }
                           />
                         </Td>
@@ -468,7 +486,7 @@ export default function CleaningPage() {
               ]
             : []
         }
-        actions={selected && selected.paymentStatus === "unpaid" ? markPaidButton(selected) : undefined}
+        actions={selected ? paymentAction(selected) ?? undefined : undefined}
         onEdit={() => {
           if (!selected) return;
           setEditing(selected);

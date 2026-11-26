@@ -169,6 +169,7 @@ const CLEANING_PAYMENT_STATUS_TO_DB: Record<
 > = {
   paid: "PAID",
   unpaid: "UNPAID",
+  not_required: "NOT_REQUIRED",
 };
 const CLEANING_PAYMENT_STATUS_FROM_DB: Record<
   DbCleaningPaymentStatus,
@@ -176,6 +177,7 @@ const CLEANING_PAYMENT_STATUS_FROM_DB: Record<
 > = {
   PAID: "paid",
   UNPAID: "unpaid",
+  NOT_REQUIRED: "not_required",
 };
 
 export const EXPENSE_REFUND_STATUS_TO_DB: Record<ExpenseRefundStatus, DbExpenseRefundStatus> = {

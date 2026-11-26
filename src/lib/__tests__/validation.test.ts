@@ -107,6 +107,18 @@ describe("cleanings", () => {
     expect(() => validateCleaning(clean)).not.toThrow();
     expect(() => validateCleaning({ ...clean, paymentAmount: 0 })).not.toThrow();
   });
+  it("accepts no-cleaner-needed only as completed, unassigned, and zero-cost", () => {
+    const notRequired = {
+      ...clean,
+      status: "completed" as const,
+      paymentStatus: "not_required" as const,
+      paymentAmount: 0,
+    };
+    expect(() => validateCleaning(notRequired)).not.toThrow();
+    expect(() => validateCleaning({ ...notRequired, status: "scheduled" })).toThrow();
+    expect(() => validateCleaning({ ...notRequired, cleanerName: "Ate Nene" })).toThrow();
+    expect(() => validateCleaning({ ...notRequired, paymentAmount: 500 })).toThrow();
+  });
   it.each([
     ["negative fee", { paymentAmount: -1 }],
     ["bad status", { status: "done" as never }],

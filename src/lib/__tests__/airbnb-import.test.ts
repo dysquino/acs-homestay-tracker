@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { parseAirbnbCsv, parseAirbnbDate, parseCsv, planImport } from "../airbnb-import";
+import { newAirbnbCleaning, parseAirbnbCsv, parseAirbnbDate, parseCsv, planImport } from "../airbnb-import";
 import type { Booking } from "../types";
 
 // Synthetic — same columns and quirks as Airbnb's "Transaction history" export.
@@ -129,5 +129,20 @@ describe("planImport", () => {
     const twin = { ...row, confirmationCode: "HMTWIN0001", guestName: "Twin" };
     const plan = planImport([row, twin], []);
     expect(plan.map((p) => p.action)).toEqual(["create", "blocked"]);
+  });
+});
+
+describe("new imported cleaning", () => {
+  it("starts unassigned, scheduled, and unpaid without assuming work or payout", () => {
+    expect(newAirbnbCleaning("2026-09-14", "booking-1", "Owner")).toEqual({
+      date: "2026-09-14",
+      bookingId: "booking-1",
+      cleanerName: "",
+      status: "scheduled",
+      paymentAmount: 500,
+      paymentStatus: "unpaid",
+      notes: "",
+      createdBy: "Owner",
+    });
   });
 });

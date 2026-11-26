@@ -122,6 +122,34 @@ function CleaningFields({
   const set = <K extends keyof FormState>(key: K, value: FormState[K]) =>
     setForm((f) => ({ ...f, [key]: value }));
 
+  function onPaymentStatusChange(paymentStatus: CleaningPaymentStatus) {
+    setForm((current) => {
+      if (paymentStatus === "not_required") {
+        return {
+          ...current,
+          cleanerName: "",
+          status: "completed",
+          paymentAmount: "0",
+          paymentStatus,
+          payoutDate: "",
+        };
+      }
+      if (current.paymentStatus === "not_required") {
+        return {
+          ...current,
+          status: paymentStatus === "paid" ? "completed" : "scheduled",
+          paymentAmount: String(DEFAULT_CLEANING_FEE),
+          paymentStatus,
+        };
+      }
+      return {
+        ...current,
+        status: paymentStatus === "paid" ? "completed" : current.status,
+        paymentStatus,
+      };
+    });
+  }
+
   /** Picking a booking pre-fills the date with its check-out. */
   function onPickBooking(bookingId: string) {
     const booking = bookings.find((b) => b.id === bookingId);
@@ -200,6 +228,7 @@ function CleaningFields({
                 value={form.cleanerName}
                 onChange={(e) => set("cleanerName", e.target.value)}
                 placeholder="Unassigned"
+                disabled={form.paymentStatus === "not_required"}
                 autoFocus
               />
               <datalist id="cleaner-names">
@@ -238,6 +267,7 @@ function CleaningFields({
               id={id}
               value={form.status}
               onChange={(e) => set("status", e.target.value as CleaningStatus)}
+              disabled={form.paymentStatus === "not_required"}
             >
               {CLEANING_STATUSES.map((o) => (
                 <option key={o.value} value={o.value}>
@@ -255,6 +285,7 @@ function CleaningFields({
               value={form.paymentAmount}
               onChange={(e) => set("paymentAmount", e.target.value)}
               placeholder="0.00"
+              disabled={form.paymentStatus === "not_required"}
             />
           )}
         </Field>
@@ -264,16 +295,16 @@ function CleaningFields({
           hint={
             form.paymentStatus === "paid"
               ? "Saved as an expense (Cleaning payment). Set back to Unpaid to remove it."
-              : undefined
+              : form.paymentStatus === "not_required"
+                ? "Use when nobody cleaned and no payout or expense is needed."
+                : undefined
           }
         >
           {(id) => (
             <Select
               id={id}
               value={form.paymentStatus}
-              onChange={(e) =>
-                set("paymentStatus", e.target.value as CleaningPaymentStatus)
-              }
+              onChange={(e) => onPaymentStatusChange(e.target.value as CleaningPaymentStatus)}
             >
               {CLEANING_PAYMENT_STATUSES.map((o) => (
                 <option key={o.value} value={o.value}>
@@ -298,6 +329,12 @@ function CleaningFields({
               />
             )}
           </Field>
+        ) : null}
+
+        {form.paymentStatus === "not_required" ? (
+          <p className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600 sm:col-span-2">
+            This closes the turnover with no cleaner and no payment. It will not create an expense or appear in unpaid-cleaner reminders.
+          </p>
         ) : null}
 
         <Field label="Notes" className="sm:col-span-2">
