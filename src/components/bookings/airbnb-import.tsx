@@ -225,8 +225,8 @@ function RulesNote() {
         subtracted — cleaners are paid a fixed amount separately.
       </li>
       <li>
-        Each <strong className="font-medium text-slate-800">new</strong> stay is saved as Paid, with a completed,
-        paid cleaning of {formatCurrency(DEFAULT_CLEANING_FEE)} (no cleaner named) and its expense.
+        Each <strong className="font-medium text-slate-800">new</strong> stay is saved as Paid, with an unassigned,
+        scheduled cleaning of {formatCurrency(DEFAULT_CLEANING_FEE)}. No cleaning expense is created until a cleaner is actually paid.
       </li>
       <li>Airbnb doesn&apos;t export guest counts, so new bookings start at 1 guest — edit them later.</li>
     </ul>

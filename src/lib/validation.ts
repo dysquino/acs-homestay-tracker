@@ -180,6 +180,12 @@ export function validateCleaning(c: Omit<CleaningRecord, "id">): void {
   oneOf(c.status, CLEANING_STATUSES, "Status");
   money(c.paymentAmount, "Payment amount", { min: "zero" });
   oneOf(c.paymentStatus, CLEANING_PAYMENT_STATUSES, "Payment status");
+  if (
+    c.paymentStatus === "not_required" &&
+    (c.status !== "completed" || c.paymentAmount !== 0 || c.cleanerName.trim())
+  ) {
+    fail("A cleaning with no cleaner needed must be completed, unassigned, and have no payment amount.");
+  }
   text(c.notes, "Notes", { max: MAX_TEXT });
   text(c.createdBy, "Created by", { max: MAX_NAME });
 }

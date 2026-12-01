@@ -129,7 +129,11 @@ export function ActionItems() {
                   disabled={busy === item.id}
                   onClick={() => act(item)}
                 >
-                  {busy === item.id ? "Saving…" : BUTTON[item.action.type]}
+                  {busy === item.id
+                    ? "Saving…"
+                    : item.action.type === "editCleaning" && item.action.label
+                      ? item.action.label
+                      : BUTTON[item.action.type]}
                 </Button>
               )}
             </span>

@@ -116,14 +116,24 @@ describe("action items", () => {
     expect(ids({ cleaning: [cleaning({ cleanerName: "", date: "2026-10-16" })] })).toEqual([]);
   });
 
-  it("5. a past cleaning still 'scheduled' must be marked done (not also 'assign')", () => {
-    expect(ids({ cleaning: [cleaning({ cleanerName: "", date: "2026-10-11" })] })).toEqual(["done-c:overdue"]);
+  it("5. a past unassigned cleaning must be reviewed, not assumed done", () => {
+    const items = build({ cleaning: [cleaning({ cleanerName: "", date: "2026-10-11" })] });
+    expect(items.map((i) => `${i.id}:${i.urgency}`)).toEqual(["review-c:overdue"]);
+    expect(items[0].action).toEqual({ type: "editCleaning", cleaningId: "c", label: "Review" });
+  });
+
+  it("5. a past assigned cleaning can be marked done", () => {
+    expect(ids({ cleaning: [cleaning({ cleanerName: "Ate Nene", date: "2026-10-11" })] })).toEqual(["done-c:overdue"]);
   });
 
   it("6. done but unpaid → pay the cleaner", () => {
     const items = build({ cleaning: [cleaning({ status: "completed", date: "2026-10-05" })] });
     expect(items.map((i) => `${i.id}:${i.urgency}`)).toEqual(["paycleaner-c:soon"]);
     expect(items[0].title).toBe("Pay Ate Nene ₱500");
+  });
+
+  it("a cleaning with no payout required produces no action", () => {
+    expect(ids({ cleaning: [cleaning({ status: "completed", paymentStatus: "not_required", paymentAmount: 0, cleanerName: "" })] })).toEqual([]);
   });
 
   it("7. unrefunded expenses: one row per person, 'soon' once older than 14 days", () => {

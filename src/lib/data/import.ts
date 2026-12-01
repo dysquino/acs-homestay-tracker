@@ -1,13 +1,12 @@
 "use server";
 
-import { DEFAULT_CLEANING_FEE } from "@/lib/constants";
+import { newAirbnbCleaning } from "@/lib/airbnb-import";
 import { prisma } from "@/lib/prisma";
 import type { BookingInput } from "@/lib/types";
 import { ValidationError, validateBooking } from "@/lib/validation";
 
 import { requireSiteAccess } from "./access";
-import { cleaningExpenseFields } from "./cleaning-expense-fields";
-import { bookingToDb, isoToDate } from "./mappers";
+import { bookingToDb, cleaningToDb, dateToISO, isoToDate } from "./mappers";
 import { assertNoOverlap } from "./overlap";
 import { rangesOverlap } from "@/lib/dates";
 
@@ -40,8 +39,9 @@ const CODE = /^[A-Za-z0-9]{6,32}$/;
 /**
  * Applies a previewed Airbnb import in ONE transaction — all rows or none.
  *
- * - create: a Paid Airbnb booking, plus a completed, paid turnover cleaning at
- *   the fixed cleaning fee (which in turn creates its cleaning expense).
+ * - create: a Paid Airbnb booking, plus an unassigned, scheduled, unpaid
+ *   turnover cleaning at the fixed cleaning fee. A finished stay does not
+ *   prove that cleaning happened or that a cleaner was paid.
  * - update: a hand-entered booking with the same guest and dates gets the
  *   confirmation code and the corrected payout; nothing else is touched.
  * - a confirmation code that already exists is skipped, so importing the same
@@ -147,28 +147,10 @@ export async function importAirbnbBookings(
             confirmationCode: c.item.confirmationCode,
           })),
         });
-        const guestById = new Map(bookings.map((b) => [b.id, b.guestName]));
-
-        const cleanings = await tx.cleaningSchedule.createManyAndReturn({
-          data: bookings.map((b) => ({
-            date: isoToDate(b.checkOut.toISOString().slice(0, 10)),
-            bookingId: b.id,
-            cleanerName: "",
-            status: "COMPLETED" as const,
-            paymentAmount: DEFAULT_CLEANING_FEE,
-            paymentStatus: "PAID" as const,
-            notes: "",
-            createdBy: actor.trim(),
-          })),
-        });
-        await tx.expense.createMany({
-          data: cleanings.map((cl) => ({
-            ...cleaningExpenseFields(cl, cl.bookingId ? guestById.get(cl.bookingId) : undefined),
-            paidBy: actor.trim(),
-            receiptUrl: "",
-            createdBy: actor.trim(),
-            cleaningId: cl.id,
-          })),
+        await tx.cleaningSchedule.createMany({
+          data: bookings.map((b) =>
+            cleaningToDb(newAirbnbCleaning(dateToISO(b.checkOut), b.id, actor.trim())),
+          ),
         });
       }
 

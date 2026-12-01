@@ -79,8 +79,8 @@ export function CleaningPaymentBadge({
   status: CleaningPaymentStatus;
 }) {
   return (
-    <Badge tone={status === "paid" ? "green" : "amber"}>
-      {status === "paid" ? "Paid" : "Unpaid"}
+    <Badge tone={status === "paid" ? "green" : status === "unpaid" ? "amber" : "neutral"}>
+      {status === "paid" ? "Paid" : status === "unpaid" ? "Unpaid" : "Not required"}
     </Badge>
   );
 }

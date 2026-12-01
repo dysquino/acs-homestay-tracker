@@ -1,5 +1,6 @@
+import { DEFAULT_CLEANING_FEE } from "./constants";
 import { findConflicts } from "./selectors";
-import type { Booking, ISODate } from "./types";
+import type { Booking, CleaningRecord, ISODate } from "./types";
 
 /**
  * Reads Airbnb's "Transaction history" CSV export and turns its Reservation
@@ -29,6 +30,29 @@ export type ParseResult = {
   /** Rows that were skipped, and why — shown to the user, never silent. */
   problems: string[];
 };
+
+/**
+ * A CSV row proves that a stay existed and Airbnb paid it out. It does not
+ * prove the turnover happened or that anybody was paid to clean, so every new
+ * imported booking starts with the same actionable cleaning state as a
+ * manually created booking.
+ */
+export function newAirbnbCleaning(
+  checkOut: ISODate,
+  bookingId: string,
+  createdBy: string,
+): Omit<CleaningRecord, "id"> {
+  return {
+    date: checkOut,
+    bookingId,
+    cleanerName: "",
+    status: "scheduled",
+    paymentAmount: DEFAULT_CLEANING_FEE,
+    paymentStatus: "unpaid",
+    notes: "",
+    createdBy,
+  };
+}
 
 const REQUIRED = [
   "type",

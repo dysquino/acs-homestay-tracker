@@ -154,6 +154,7 @@ describe("what is owed to cleaners", () => {
       cleaning({ id: "done", status: "completed", paymentAmount: 800 }),
       cleaning({ id: "future", status: "scheduled", paymentAmount: 800 }),
       cleaning({ id: "paid", status: "completed", paymentStatus: "paid" }),
+      cleaning({ id: "not-required", status: "completed", paymentStatus: "not_required", paymentAmount: 0 }),
     ];
     expect(unpaidCleanings(records).map((c) => c.id)).toEqual(["done"]);
     expect(amountOwedByCleaner(records)).toEqual([{ cleaner: "Unassigned", total: 800, count: 1 }]);

@@ -63,6 +63,7 @@ enum CleaningStatus {
 enum CleaningPaymentStatus {
   PAID
   UNPAID
+  NOT_REQUIRED
 }
 
 /// The physical room's readiness state, shown as a pill on the dashboard.
