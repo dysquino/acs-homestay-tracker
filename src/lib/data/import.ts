@@ -2,7 +2,7 @@
 
 import { newAirbnbCleaning } from "@/lib/airbnb-import";
 import { prisma } from "@/lib/prisma";
-import type { BookingInput } from "@/lib/types";
+import type { BookingInput, PaymentStatus } from "@/lib/types";
 import { ValidationError, validateBooking } from "@/lib/validation";
 
 import { requireSiteAccess } from "./access";
@@ -10,11 +10,9 @@ import { bookingToDb, cleaningToDb, dateToISO, isoToDate } from "./mappers";
 import { assertNoOverlap } from "./overlap";
 import { rangesOverlap } from "@/lib/dates";
 
-/** One row of a previewed Airbnb import, already turned into a decision. */
-export type ImportInstruction = {
-  action: "create" | "update";
-  /** For "update": the hand-entered booking to link and correct. */
-  bookingId?: string;
+export type AirbnbImportPaymentStatus = Extract<PaymentStatus, "paid" | "pending">;
+
+type ImportInstructionFields = {
   confirmationCode: string;
   guestName: string;
   checkIn: string;
@@ -22,6 +20,14 @@ export type ImportInstruction = {
   totalPayout: number;
   platformFee: number;
 };
+
+/** One row of a previewed Airbnb import, already turned into a decision. */
+export type ImportInstruction = ImportInstructionFields &
+  (
+    | { action: "create"; paymentStatus: AirbnbImportPaymentStatus }
+    /** For "update": the hand-entered booking to link and correct. */
+    | { action: "update"; bookingId: string }
+  );
 
 export type AirbnbImportStatus = {
   importedAt: string;
@@ -39,9 +45,10 @@ const CODE = /^[A-Za-z0-9]{6,32}$/;
 /**
  * Applies a previewed Airbnb import in ONE transaction — all rows or none.
  *
- * - create: a Paid Airbnb booking, plus an unassigned, scheduled, unpaid
- *   turnover cleaning at the fixed cleaning fee. A finished stay does not
- *   prove that cleaning happened or that a cleaner was paid.
+ * - create: an Airbnb booking with the payment status selected in the preview,
+ *   plus an unassigned, scheduled, unpaid turnover cleaning at the fixed
+ *   cleaning fee. A finished stay does not prove that cleaning happened or
+ *   that a cleaner was paid.
  * - update: a hand-entered booking with the same guest and dates gets the
  *   confirmation code and the corrected payout; nothing else is touched.
  * - a confirmation code that already exists is skipped, so importing the same
@@ -62,6 +69,13 @@ export async function importAirbnbBookings(
     if (typeof item.confirmationCode !== "string" || !CODE.test(item.confirmationCode)) {
       throw new ValidationError("A row has an invalid confirmation code.");
     }
+    const paymentStatus: AirbnbImportPaymentStatus =
+      item.action === "create" && (item.paymentStatus === "paid" || item.paymentStatus === "pending")
+        ? item.paymentStatus
+        : "paid";
+    if (item.action === "create" && item.paymentStatus !== "paid" && item.paymentStatus !== "pending") {
+      throw new ValidationError("A row has an invalid payment status.");
+    }
     const input: BookingInput = {
       guestName: item.guestName,
       source: "airbnb",
@@ -74,7 +88,7 @@ export async function importAirbnbBookings(
       nightlyRate: null,
       cleaningFee: null,
       platformFee: item.platformFee,
-      paymentStatus: "paid",
+      paymentStatus,
       contactInfo: "",
       notes: "",
       createdBy: actor.trim(),

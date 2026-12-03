@@ -7,11 +7,13 @@ import type { Booking, CleaningRecord, ISODate } from "./types";
  * rows into bookings. Pure functions only, so the same code previews on the
  * client and is unit-tested; the server re-validates whatever it is sent.
  *
- * Money: payout = Airbnb's "Amount" column, exactly as Airbnb shows it (it
- * equals "Paid out" on the matching transfer). Airbnb's service fee is already
- * taken out of it, so it is kept for reference only. The guest's cleaning fee
- * is NOT part of the calculation: cleaners are paid a fixed amount, recorded
- * separately on the Cleaning page.
+ * Money: payout = Airbnb's "Amount" column, exactly as Airbnb shows it. In a
+ * transaction-history export it equals "Paid out" on the matching transfer;
+ * an Upcoming export can show it before payment, so payment status is chosen
+ * separately in the preview. Airbnb's service fee is already taken out of it,
+ * so it is kept for reference only. The guest's cleaning fee is NOT part of
+ * the calculation: cleaners are paid a fixed amount, recorded separately on
+ * the Cleaning page.
  */
 
 export type ImportRow = {
@@ -19,7 +21,7 @@ export type ImportRow = {
   guestName: string;
   checkIn: ISODate;
   checkOut: ISODate;
-  /** Airbnb "Amount" (= "Paid out"). */
+  /** Airbnb "Amount" (the expected or completed payout, depending on the export). */
   totalPayout: number;
   /** Airbnb "Service fee" — reference only, already inside the payout. */
   platformFee: number;
@@ -244,7 +246,7 @@ export function planImport(rows: ImportRow[], existing: Booking[]): PlannedRow[]
       nightlyRate: null,
       cleaningFee: null,
       platformFee: row.platformFee,
-      paymentStatus: "paid",
+      paymentStatus: "pending",
       contactInfo: "",
       notes: "",
       createdBy: "",

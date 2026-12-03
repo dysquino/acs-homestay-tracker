@@ -4,6 +4,7 @@ import { useMemo, useRef, useState } from "react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Select } from "@/components/ui/field";
 import { WarningIcon } from "@/components/ui/icons";
 import { Modal } from "@/components/ui/modal";
 import { parseAirbnbCsv, planImport, type ParseResult, type PlannedRow } from "@/lib/airbnb-import";
@@ -12,7 +13,11 @@ import { nightCount } from "@/lib/dates";
 import { formatCurrency, formatDateRange } from "@/lib/format";
 import { useStore } from "@/lib/store";
 import { useSubmit } from "@/lib/use-submit";
-import type { ImportResult } from "@/lib/data/import";
+import type {
+  AirbnbImportPaymentStatus,
+  ImportInstruction,
+  ImportResult,
+} from "@/lib/data/import";
 
 type Stage =
   | { name: "pick" }
@@ -30,6 +35,7 @@ export function AirbnbImportModal({ open, onClose }: { open: boolean; onClose: (
   const fileInput = useRef<HTMLInputElement>(null);
   const [stage, setStage] = useState<Stage>({ name: "pick" });
   const [unselected, setUnselected] = useState<Set<string>>(new Set());
+  const [paymentStatuses, setPaymentStatuses] = useState<Record<string, AirbnbImportPaymentStatus>>({});
   const [error, setError] = useState<string | null>(null);
 
   const plan = useMemo<PlannedRow[]>(
@@ -42,6 +48,7 @@ export function AirbnbImportModal({ open, onClose }: { open: boolean; onClose: (
   function close() {
     setStage({ name: "pick" });
     setUnselected(new Set());
+    setPaymentStatuses({});
     setError(null);
     onClose();
   }
@@ -52,6 +59,9 @@ export function AirbnbImportModal({ open, onClose }: { open: boolean; onClose: (
     try {
       const parsed = parseAirbnbCsv(await file.text());
       setUnselected(new Set());
+      setPaymentStatuses(
+        Object.fromEntries(parsed.rows.map((row) => [row.confirmationCode, "pending"])),
+      );
       setStage({ name: "preview", parsed, fileName: file.name });
     } catch {
       setError("Couldn't read that file. Export it from Airbnb again and retry.");
@@ -63,16 +73,23 @@ export function AirbnbImportModal({ open, onClose }: { open: boolean; onClose: (
     await submit.run(async () => {
       try {
         const result = await importBookings(
-          chosen.map((p) => ({
-            action: p.action === "update" ? "update" : "create",
-            bookingId: p.action === "update" ? p.bookingId : undefined,
-            confirmationCode: p.row.confirmationCode,
-            guestName: p.row.guestName,
-            checkIn: p.row.checkIn,
-            checkOut: p.row.checkOut,
-            totalPayout: p.row.totalPayout,
-            platformFee: p.row.platformFee,
-          })),
+          chosen.map((p): ImportInstruction => {
+            const fields = {
+              confirmationCode: p.row.confirmationCode,
+              guestName: p.row.guestName,
+              checkIn: p.row.checkIn,
+              checkOut: p.row.checkOut,
+              totalPayout: p.row.totalPayout,
+              platformFee: p.row.platformFee,
+            };
+            return p.action === "update"
+              ? { ...fields, action: "update", bookingId: p.bookingId }
+              : {
+                  ...fields,
+                  action: "create",
+                  paymentStatus: paymentStatuses[p.row.confirmationCode] ?? "pending",
+                };
+          }),
         );
         setStage({ name: "done", result });
       } catch {
@@ -169,6 +186,7 @@ export function AirbnbImportModal({ open, onClose }: { open: boolean; onClose: (
                       <th className="px-3 py-2 font-semibold">Guest</th>
                       <th className="px-3 py-2 font-semibold">Stay</th>
                       <th className="px-3 py-2 text-right font-semibold">Payout</th>
+                      <th className="px-3 py-2 font-semibold">Payment</th>
                       <th className="px-3 py-2 font-semibold">What happens</th>
                     </tr>
                   </thead>
@@ -182,6 +200,13 @@ export function AirbnbImportModal({ open, onClose }: { open: boolean; onClose: (
                           !unselected.has(p.row.confirmationCode)
                         }
                         onToggle={() => toggle(p.row.confirmationCode)}
+                        paymentStatus={paymentStatuses[p.row.confirmationCode] ?? "pending"}
+                        onPaymentStatusChange={(paymentStatus) =>
+                          setPaymentStatuses((statuses) => ({
+                            ...statuses,
+                            [p.row.confirmationCode]: paymentStatus,
+                          }))
+                        }
                       />
                     ))}
                   </tbody>
@@ -225,15 +250,27 @@ function RulesNote() {
         subtracted — cleaners are paid a fixed amount separately.
       </li>
       <li>
-        Each <strong className="font-medium text-slate-800">new</strong> stay is saved as Paid, with an unassigned,
-        scheduled cleaning of {formatCurrency(DEFAULT_CLEANING_FEE)}. No cleaning expense is created until a cleaner is actually paid.
+        Each <strong className="font-medium text-slate-800">new</strong> stay starts as Pending. Choose Paid in the
+        preview only when Airbnb has already paid it out. An unassigned, scheduled cleaning of {formatCurrency(DEFAULT_CLEANING_FEE)} is also created.
       </li>
       <li>Airbnb doesn&apos;t export guest counts, so new bookings start at 1 guest — edit them later.</li>
     </ul>
   );
 }
 
-function PreviewRow({ p, checked, onToggle }: { p: PlannedRow; checked: boolean; onToggle: () => void }) {
+function PreviewRow({
+  p,
+  checked,
+  onToggle,
+  paymentStatus,
+  onPaymentStatusChange,
+}: {
+  p: PlannedRow;
+  checked: boolean;
+  onToggle: () => void;
+  paymentStatus: AirbnbImportPaymentStatus;
+  onPaymentStatusChange: (status: AirbnbImportPaymentStatus) => void;
+}) {
   const { row } = p;
   return (
     <tr className={p.action === "skip" || p.action === "blocked" ? "text-slate-400" : undefined}>
@@ -254,6 +291,23 @@ function PreviewRow({ p, checked, onToggle }: { p: PlannedRow; checked: boolean;
       </td>
       <td className="px-3 py-2 text-right align-top whitespace-nowrap tabular-nums">
         {formatCurrency(row.totalPayout)}
+      </td>
+      <td className="px-3 py-2 align-top">
+        {p.action === "create" ? (
+          <Select
+            value={paymentStatus}
+            onChange={(event) => onPaymentStatusChange(event.target.value as AirbnbImportPaymentStatus)}
+            aria-label={`Payment status for ${row.guestName}`}
+            className="min-w-24 py-1 text-xs"
+          >
+            <option value="pending">Pending</option>
+            <option value="paid">Paid</option>
+          </Select>
+        ) : p.action === "update" ? (
+          <span className="whitespace-nowrap text-xs text-slate-500">Paid</span>
+        ) : (
+          <span aria-hidden="true">—</span>
+        )}
       </td>
       <td className="px-3 py-2 align-top text-xs">
         {p.action === "create" ? <Badge tone="green">New</Badge> : null}
