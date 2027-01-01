@@ -1,7 +1,7 @@
 "use server";
 import { prisma } from "@/lib/prisma";
 import { TuyaClient } from "@/lib/tuya-client";
-import { validateBuffer, type AccessBuffers } from "@/lib/tuya-access-window";
+import { accessOverrideMinutes, validateBuffer, type AccessBuffers } from "@/lib/tuya-access-window";
 import { ValidationError } from "@/lib/validation";
 import { requireSiteAccess } from "./access";
 import { acknowledgeManualRevocation, enqueueTuyaAccess, invalidateTuyaWindows, loadTuyaPlans, readTuyaAccess, requestTuyaSync, syncTuyaAccess, requireActiveAccessConfirmation, verifyManagedCodeForCopy, withTuyaLease } from "./tuya-lifecycle";
@@ -30,12 +30,15 @@ export async function prepareTuyaPasscode(bookingId: string) {
 
 /** Overrides are evaluated against every reservation and date block, on the
  * server. Revert a rejected override instead of putting existing codes at risk. */
-export async function setTuyaAccessOverride(bookingId:string, earlyMinutes:number|null, lateMinutes:number|null, confirmed:boolean) {
+export async function setTuyaAccessOverride(bookingId:string, earlyTime:string|null, lateTime:string|null, confirmed:boolean) {
   await requireSiteAccess(); await requireConfigured();
   requireActiveAccessConfirmation(confirmed);
-  if (earlyMinutes!==null) validateBuffer(earlyMinutes);
-  if (lateMinutes!==null) validateBuffer(lateMinutes);
   await withTuyaLease(async()=>{
+    // Resolve against live property times under the lease, never trust a
+    // browser-calculated offset or a stale property configuration.
+    const property=await prisma.homestaySettings.findUnique({where:{id:"default"},select:{checkInTime:true,checkOutTime:true}});
+    const earlyMinutes=accessOverrideMinutes(earlyTime,property?.checkInTime??"2:00 PM","early");
+    const lateMinutes=accessOverrideMinutes(lateTime,property?.checkOutTime??"11:00 AM","late");
     const row=await prisma.tuyaStayAccess.findUniqueOrThrow({where:{bookingId}});
     if (["REVOKED","REVOKING","EXPIRED"].includes(row.status)) throw new ValidationError("Access is no longer editable.");
     await invalidateTuyaWindows(prisma);

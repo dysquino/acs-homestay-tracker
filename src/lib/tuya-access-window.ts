@@ -28,6 +28,36 @@ export function validateBuffer(value: unknown, maximum = 720): number {
   return value;
 }
 
+type OverrideSide = "early" | "late";
+const DAY_MINUTES = 24 * 60;
+function clockMinutes(value: string) {
+  const [hours, minutes] = parsePropertyTime(value).split(":").map(Number);
+  return hours * 60 + minutes;
+}
+
+/** Convert the selected Manila wall-clock time into the existing offset.
+ * Only the preceding/following 12 hours are supported, including midnight. */
+export function accessOverrideMinutes(time: string | null, standardTime: string, side: OverrideSide): number | null {
+  if (time === null || time === "") return null;
+  if (typeof time !== "string" || !/^\d{2}:\d{2}$/.test(time)) throw new Error("Select a valid Manila time.");
+  const standard = clockMinutes(standardTime), chosen = clockMinutes(time);
+  const delta = side === "early" ? standard - chosen : chosen - standard;
+  return validateBuffer((delta + DAY_MINUTES) % DAY_MINUTES);
+}
+
+export function accessOverrideTime(minutes: number | null | undefined, standardTime: string, side: OverrideSide): string {
+  if (minutes == null) return "";
+  const value = (clockMinutes(standardTime) + (side === "early" ? -1 : 1) * validateBuffer(minutes) + DAY_MINUTES) % DAY_MINUTES;
+  return `${String(Math.floor(value / 60)).padStart(2,"0")}:${String(value % 60).padStart(2,"0")}`;
+}
+
+export function accessOverrideDay(time: string, standardTime: string, side: OverrideSide): string {
+  const minutes = accessOverrideMinutes(time, standardTime, side);
+  if (minutes === null) return "";
+  const absolute = clockMinutes(standardTime) + (side === "early" ? -1 : 1) * minutes;
+  return absolute < 0 ? "Previous day" : absolute >= DAY_MINUTES ? "Following day" : "";
+}
+
 /** A same-day adjacent stay cancels the default buffer on that side. Explicit
  * overrides are allowed only if every neighboring guest gets a cleaning gap.
  * Unmanaged / calendar-only neighbors don't have a known code expiry: no

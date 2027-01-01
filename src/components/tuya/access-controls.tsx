@@ -4,7 +4,7 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/field";
 import { confirmTuyaManualRevocation, saveTuyaConnection, setTuyaConnectionEnabled, testTuyaConnection, prepareTuyaPasscode, refreshTuyaAccess, setTuyaAccessDefaults, setTuyaAccessOverride } from "@/lib/data/tuya-actions";
-import { formatAccessTime } from "@/lib/tuya-access-window";
+import { accessOverrideDay, accessOverrideTime, formatAccessTime } from "@/lib/tuya-access-window";
 import type { TuyaAccessData, TuyaAccessView } from "@/lib/tuya-access-types";
 
 const LABELS: Record<string,string> = {
@@ -13,16 +13,19 @@ const LABELS: Record<string,string> = {
 };
 export function accessStatusLabel(access?:TuyaAccessView) { return access ? LABELS[access.status] ?? "Needs review" : "Not managed by Tuya"; }
 
-export function TuyaStayControls({bookingId,data,code,refresh}:{bookingId:string;data:TuyaAccessData;code:string;refresh:()=>Promise<void>}) {
+export function TuyaStayControls({bookingId,data,code,checkInTime,checkOutTime,refresh}:{bookingId:string;data:TuyaAccessData;code:string;checkInTime:string;checkOutTime:string;refresh:()=>Promise<void>}) {
   const access=data.stays[bookingId];
-  const [early,setEarly]=useState(access?.earlyMinutes?.toString()??"");
-  const [late,setLate]=useState(access?.lateMinutes?.toString()??"");
+  const [early,setEarly]=useState(()=>accessOverrideTime(access?.earlyMinutes,checkInTime,"early"));
+  const [late,setLate]=useState(()=>accessOverrideTime(access?.lateMinutes,checkOutTime,"late"));
   const [confirmWindow,setConfirmWindow]=useState(false);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState("");
   const [confirmation,setConfirmation]=useState("");
   const [manualRemoved,setManualRemoved]=useState(false);
   const locked=!!access && ["REVOKED","REVOKING","EXPIRED"].includes(access.status);
+  let earlyDay="",lateDay="",invalidTime=false;
+  try { earlyDay=accessOverrideDay(early,checkInTime,"early"); lateDay=accessOverrideDay(late,checkOutTime,"late"); }
+  catch { invalidTime=true; }
   async function run(action:()=>Promise<unknown>){
     setBusy(true);setError("");setConfirmation("");
     try {await action(); setConfirmWindow(false);await refresh();setConfirmation("Updated. Refresh the stay if the lock is still syncing.");}
@@ -50,18 +53,25 @@ export function TuyaStayControls({bookingId,data,code,refresh}:{bookingId:string
       <p className="text-xs text-slate-500">No verified code. Do not send arrival access instructions yet.</p></div>):<p className="text-xs text-slate-500">New approved/imported stays queue automatically. Existing stays require explicit creation; manually saved codes are not replaced.</p>}
     {data.configured&&!locked?<>
       {access?<div className="grid gap-2 sm:grid-cols-2">
-        <label className="space-y-1 text-xs font-medium text-slate-700">Early access override (minutes)
-          <Input value={early} onChange={e=>setEarly(e.target.value)} type="number" min={0} max={720} placeholder="Automatic" />
-        </label>
-        <label className="space-y-1 text-xs font-medium text-slate-700">Late access override (minutes)
-          <Input value={late} onChange={e=>setLate(e.target.value)} type="number" min={0} max={720} placeholder="Automatic" />
-        </label>
-        <p className="sm:col-span-2 text-xs text-slate-500">Blank uses conditional defaults. Enter zero for standard times. On turnover days a safe cleaning interval is required.</p>
+        <div className="space-y-1">
+          <label className="block space-y-1 text-xs font-medium text-slate-700">Early access start time
+            <Input value={early} onChange={e=>setEarly(e.target.value)} type="time" step={60} />
+          </label>
+          <div className="flex flex-wrap items-center justify-between gap-1 text-xs text-slate-500"><span>{early ? earlyDay || `Check-in day • standard ${checkInTime}` : "Automatic"}</span>{early ? <button type="button" className="font-medium text-brand-700 hover:underline" onClick={()=>setEarly("")}>Use automatic</button>:null}</div>
+        </div>
+        <div className="space-y-1">
+          <label className="block space-y-1 text-xs font-medium text-slate-700">Late access end time
+            <Input value={late} onChange={e=>setLate(e.target.value)} type="time" step={60} />
+          </label>
+          <div className="flex flex-wrap items-center justify-between gap-1 text-xs text-slate-500"><span>{late ? lateDay || `Checkout day • standard ${checkOutTime}` : "Automatic"}</span>{late ? <button type="button" className="font-medium text-brand-700 hover:underline" onClick={()=>setLate("")}>Use automatic</button>:null}</div>
+        </div>
+        <p className="sm:col-span-2 text-xs text-slate-500">Manila time. Blank uses conditional defaults. Choose the standard check-in or checkout time to remove its buffer. A safe cleaning interval is required on turnover days.</p>
+        {invalidTime?<p role="alert" className="sm:col-span-2 text-xs text-red-700">Choose a time within 12 hours before check-in or after checkout.</p>:null}
       </div>:null}
       {access?<label className="block text-xs text-slate-700"><input type="checkbox" checked={confirmWindow} onChange={e=>setConfirmWindow(e.target.checked)} className="mr-2"/> I confirm the revised guest access window.</label>:null}
       <div className="flex flex-wrap gap-2">
         {!access&&!code?<Button variant="primary" size="sm" loading={busy} onClick={()=>void run(()=>prepareTuyaPasscode(bookingId))}>Create Tuya passcode</Button>:null}
-        {access?<><Button variant="primary" size="sm" loading={busy} disabled={!confirmWindow} onClick={()=>void run(()=>setTuyaAccessOverride(bookingId,early===""?null:Number(early),late===""?null:Number(late),confirmWindow))}>Save access window</Button>
+        {access?<><Button variant="primary" size="sm" loading={busy} disabled={!confirmWindow||invalidTime} onClick={()=>void run(()=>setTuyaAccessOverride(bookingId,early||null,late||null,confirmWindow))}>Save access window</Button>
         <Button size="sm" loading={busy} onClick={()=>void run(()=>refreshTuyaAccess())}>Verify / retry sync</Button></>:null}
       </div>
     </>:null}

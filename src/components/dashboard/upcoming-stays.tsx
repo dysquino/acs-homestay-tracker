@@ -195,13 +195,20 @@ function StayPreparationModal({
   const initialPasscode = savedPasscode || (managedAccess ? "" : suggestDoorPasscode(booking, importedSuffix));
   const [passcode, setPasscode] = useState(initialPasscode);
   const [cleaner, setCleaner] = useState(turnover?.cleanerName ?? "");
-  const managedCode = managedAccess && savedPasscode ? savedPasscode : "";
-  const effectiveCheckIn = managedCode && managedAccess?.earlyMinutes !== null && managedAccess?.startAt ? new Intl.DateTimeFormat("en-PH",{timeZone:"Asia/Manila",hour:"numeric",minute:"2-digit"}).format(new Date(managedAccess.startAt)) : data.checkInTime;
-  const effectiveCheckOut = managedCode && managedAccess?.lateMinutes !== null && managedAccess?.endAt ? new Intl.DateTimeFormat("en-PH",{timeZone:"Asia/Manila",hour:"numeric",minute:"2-digit"}).format(new Date(managedAccess.endAt)) : data.checkOutTime;
+  const managedCode = managedAccess && (savedPasscode || managedAccess.nominatedPasscode);
+  const explicitStart = managedCode && managedAccess.earlyMinutes !== null ? managedAccess.startAt : null;
+  const explicitEnd = managedCode && managedAccess.lateMinutes !== null ? managedAccess.endAt : null;
+  const manilaClock = new Intl.DateTimeFormat("en-PH",{timeZone:"Asia/Manila",hour:"numeric",minute:"2-digit"});
+  const manilaDate = new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Manila",year:"numeric",month:"2-digit",day:"2-digit"});
+  const effectiveCheckIn = explicitStart ? manilaClock.format(new Date(explicitStart)) : data.checkInTime;
+  const effectiveCheckOut = explicitEnd ? manilaClock.format(new Date(explicitEnd)) : data.checkOutTime;
+  // A crossing-midnight override is shown as the corresponding Manila date
+  // in the arrival draft, without changing the actual booking dates.
+  const messageBooking = {...booking,checkIn:explicitStart ? manilaDate.format(new Date(explicitStart)) : booking.checkIn,checkOut:explicitEnd ? manilaDate.format(new Date(explicitEnd)) : booking.checkOut};
 
   const [drafts, setDrafts] = useState<Record<string, string>>(() => {
     const variables = messageVariables(
-      booking,
+      messageBooking,
       data.wifiName,
       data.wifiPassword,
       previewPasscode,
@@ -257,7 +264,7 @@ function StayPreparationModal({
 
   function refreshDraft(template: GuestMessageTemplate) {
     const variables = messageVariables(
-      booking,
+      messageBooking,
       data.wifiName,
       data.wifiPassword,
       previewPasscode,
@@ -275,7 +282,7 @@ function StayPreparationModal({
 
   function updateUneditedDrafts(value: string) {
     const variables = messageVariables(
-      booking,
+      messageBooking,
       data.wifiName,
       data.wifiPassword,
       value,
@@ -316,7 +323,7 @@ function StayPreparationModal({
     <Modal open title={`Prepare ${booking.guestName}’s stay`} description={formatDateRange(booking.checkIn, booking.checkOut)} onClose={onClose} wide>
       <div className="space-y-5">
         <ChecklistSection number="1" title="Add the door passcode" complete={Boolean(data.doorPasscodes[booking.id]?.trim())}>
-          {data.tuya && (data.tuya.enabled || managedAccess) ? <TuyaStayControls bookingId={booking.id} data={data.tuya} code={savedPasscode} refresh={refreshData}/> : null}
+          {data.tuya && (data.tuya.enabled || managedAccess) ? <TuyaStayControls bookingId={booking.id} data={data.tuya} code={savedPasscode} checkInTime={data.checkInTime} checkOutTime={data.checkOutTime} refresh={refreshData}/> : null}
           {!managedAccess ? <div className="flex flex-col gap-2 sm:flex-row mt-3">
             <div className="flex-1">
               <Input value={passcode} onChange={(event) => setPasscode(event.target.value)} placeholder="Enter the passcode for this stay" autoComplete="off" />

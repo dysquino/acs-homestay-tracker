@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_ACCESS_BUFFERS, parsePropertyTime, planAccessWindows } from "../tuya-access-window";
+import { accessOverrideDay, accessOverrideMinutes, accessOverrideTime, DEFAULT_ACCESS_BUFFERS, parsePropertyTime, planAccessWindows } from "../tuya-access-window";
 const a = {id:"a",checkIn:"2027-01-10",checkOut:"2027-01-12"};
 const b = {id:"b",checkIn:"2027-01-12",checkOut:"2027-01-14"};
 function plan(stays: Parameters<typeof planAccessWindows>[0], healthy=true) {return planAccessWindows(stays,"2:00 PM","11:00 AM",DEFAULT_ACCESS_BUFFERS,healthy);}
@@ -44,5 +44,32 @@ describe("Manila guest access windows",()=>{
     expect(parsePropertyTime("14:30")).toBe("14:30");
     expect(()=>parsePropertyTime("25:00")).toThrow();
     expect(()=>plan([{...a,earlyMinutes:721}])).toThrow();
+  });
+});
+
+describe("admin Manila time overrides",()=>{
+  it("converts actual clock times to the validated existing offsets",()=>{
+    expect(accessOverrideMinutes("12:00","2:00 PM","early")).toBe(120);
+    expect(accessOverrideMinutes("13:30","11:00 AM","late")).toBe(150);
+    expect(accessOverrideTime(120,"2:00 PM","early")).toBe("12:00");
+    expect(accessOverrideTime(150,"11:00 AM","late")).toBe("13:30");
+    expect(accessOverrideMinutes("14:00","2:00 PM","early")).toBe(0);
+    expect(accessOverrideMinutes(null,"2:00 PM","early")).toBeNull();
+    expect(accessOverrideTime(null,"2:00 PM","early")).toBe("");
+  });
+  it("handles midnight explicitly, rejects wrong-side times or excessive overrides",()=>{
+    expect(accessOverrideMinutes("23:30","1:00 AM","early")).toBe(90);
+    expect(accessOverrideDay("23:30","1:00 AM","early")).toBe("Previous day");
+    expect(accessOverrideMinutes("00:30","11:00 PM","late")).toBe(90);
+    expect(accessOverrideDay("00:30","11:00 PM","late")).toBe("Following day");
+    expect(()=>accessOverrideMinutes("15:00","2:00 PM","early")).toThrow();
+    expect(()=>accessOverrideMinutes("10:30","11:00 AM","late")).toThrow();
+    expect(()=>accessOverrideMinutes("24:00","11:00 AM","late")).toThrow();
+    expect(()=>accessOverrideMinutes(180 as never,"11:00 AM","late")).toThrow();
+  });
+  it("time inputs still respect same-day turnaround constraints",()=>{
+    const early=accessOverrideMinutes("13:00","2:00 PM","early");
+    const late=accessOverrideMinutes("12:30","11:00 AM","late");
+    expect(plan([{...a,lateMinutes:late},{...b,earlyMinutes:early}]).get("b")?.ok).toBe(false);
   });
 });
