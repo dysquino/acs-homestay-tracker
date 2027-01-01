@@ -333,7 +333,9 @@ function StayPreparationModal({
                     ? importedSuffix
                       ? "Suggested from Airbnb contact. Confirm the actual seven-digit code in the lock app before saving; # is the keypad terminator."
                       : "No Airbnb contact suggestion available. Enter the confirmed code manually."
-                    : "Suggested from the guest contact and check-in date. Confirm the actual code in the lock app before saving."}
+                    : suggestDoorPasscode(booking)
+                      ? "Suggested from the guest’s last four phone digits. Confirm the actual code in the lock app before saving."
+                      : "No valid guest phone number. Enter the confirmed code manually."}
                 </p>
               ) : null}
             </div>

@@ -1,3 +1,4 @@
+import { normalizePhoneContact as normalizeAirbnbContact, phonePasscodeSuffix as extractPasscodeSuffix } from "./phone-passcode";
 import { DEFAULT_CLEANING_FEE } from "./constants";
 import { findConflicts } from "./selectors";
 import type { Booking, CleaningRecord, ISODate } from "./types";
@@ -128,17 +129,7 @@ function amount(value: string): number {
 
 const cents = (n: number) => Math.round(n * 100) / 100;
 
-/** Accept a phone number, not an email, extension, masked value or short code. */
-export function normalizeAirbnbContact(contact: string): string | undefined {
-  const value = contact.trim();
-  if (!/^\+?[\d\s().-]+$/.test(value)) return undefined;
-  const digits = value.replace(/\D/g, "");
-  return digits.length >= 7 && digits.length <= 15 ? (value.startsWith("+") ? "+" : "") + digits : undefined;
-}
-
-export function extractPasscodeSuffix(contact: string): string | undefined {
-  return normalizeAirbnbContact(contact)?.slice(-4);
-}
+export { normalizeAirbnbContact, extractPasscodeSuffix };
 
 export function parseAirbnbCsv(text: string): ParseResult {
   const table = parseCsv(text);

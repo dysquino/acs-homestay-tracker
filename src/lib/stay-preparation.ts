@@ -1,3 +1,4 @@
+import { directPhonePin } from "./phone-passcode";
 import { formatDate } from "./format";
 import type { Booking } from "./types";
 import type { TuyaAccessData } from "./tuya-access-types";
@@ -70,23 +71,14 @@ export function messageVariables(
   };
 }
 
-/**
- * A repeatable, random-looking seven-digit door code for a stay. The four
- * variable digits are derived from the guest's contact details and check-in
- * date, so reopening the same booking suggests the same code without storing
- * it until the owner explicitly saves it.
- */
+/** A manual nomination based on a validated contact; saving still requires
+ * the owner's confirmation of the actual lock code. */
 export function suggestDoorPasscode(booking: Booking, importedSuffix?: string): string {
   // Airbnb suggestions need explicit review. If the export lacked Contact,
   // leave the input empty rather than inventing an Airbnb guest code.
   if (booking.source === "airbnb") return importedSuffix && /^\d{4}$/.test(importedSuffix) ? `000${importedSuffix}#` : "";
-  const seed = `${booking.contactInfo.trim()}|${booking.checkIn}|${booking.id}`;
-  let hash = 2166136261;
-  for (let index = 0; index < seed.length; index += 1) {
-    hash ^= seed.charCodeAt(index);
-    hash = Math.imul(hash, 16777619);
-  }
-  return `000${String(hash >>> 0).slice(-4).padStart(4, "0")}#`;
+  const pin = directPhonePin(booking.contactInfo);
+  return pin ? `${pin}#` : "";
 }
 
 export function renderGuestMessage(body: string, variables: MessageVariables): string {
