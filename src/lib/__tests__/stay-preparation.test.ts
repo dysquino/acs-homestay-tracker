@@ -62,6 +62,12 @@ describe("guest message templates", () => {
     );
   });
 
+  it("prefills Airbnb suggestions with seven digits plus keypad terminator, preserving leading zeroes", () => {
+    expect(suggestDoorPasscode({ ...booking, source: "airbnb" }, "0042")).toBe("0000042#");
+    expect(suggestDoorPasscode({ ...booking, source: "airbnb" })).toBe("");
+    expect(suggestDoorPasscode({ ...booking, source: "airbnb" }, "12345")).toBe("");
+  });
+
   it("suggests a stable seven-digit code with a trailing hash", () => {
     const suggestion = suggestDoorPasscode({ ...booking, contactInfo: "+63 917 123 4567" });
     expect(suggestion).toMatch(/^000\d{4}#$/);
