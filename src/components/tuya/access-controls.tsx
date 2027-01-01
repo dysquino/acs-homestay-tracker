@@ -4,7 +4,8 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/field";
 import { confirmTuyaManualRevocation, saveTuyaConnection, setTuyaConnectionEnabled, testTuyaConnection, prepareTuyaPasscode, refreshTuyaAccess, setTuyaAccessDefaults, setTuyaAccessOverride } from "@/lib/data/tuya-actions";
-import { accessTimeDraft, timeDraftOverride, formatAccessTime } from "@/lib/tuya-access-window";
+import { accessTimeDraft, timeDraftOverride, formatAccessTime, type OverrideResult } from "@/lib/tuya-access-window";
+import { AccessWarningPanel } from "@/components/tuya/access-warning-panel";
 import { AccessTimeFields } from "@/components/tuya/access-time-fields";
 import type { TuyaAccessData, TuyaAccessView } from "@/lib/tuya-access-types";
 
@@ -19,6 +20,8 @@ export function TuyaStayControls({bookingId,data,code,checkInTime,checkOutTime,r
   const [early,setEarly]=useState(()=>accessTimeDraft(access?.startAt,access?.earlyMinutes,checkInTime,"early"));
   const [late,setLate]=useState(()=>accessTimeDraft(access?.endAt,access?.lateMinutes,checkOutTime,"late"));
   const [confirmWindow,setConfirmWindow]=useState(false);
+  const [warning,setWarning]=useState<Extract<OverrideResult,{status:"warning"}>|null>(null);
+  const [acceptWarning,setAcceptWarning]=useState(false);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState("");
   const [confirmation,setConfirmation]=useState("");
@@ -32,6 +35,15 @@ export function TuyaStayControls({bookingId,data,code,checkInTime,checkOutTime,r
     try {await action(); setConfirmWindow(false);await refresh();setConfirmation("Updated. Refresh the stay if the lock is still syncing.");}
     catch{setError("The lock action could not be completed. Check access conflicts and Tuya status.");}
     finally{setBusy(false);}
+  }
+  async function saveWindow(){
+    setBusy(true);setError("");setConfirmation("");
+    try{
+      const result=await setTuyaAccessOverride(bookingId,timeDraftOverride(early,checkInTime,"early"),timeDraftOverride(late,checkOutTime,"late"),confirmWindow,acceptWarning?warning?.token:undefined);
+      if(result.status==="warning"){setWarning(result);setAcceptWarning(false);return;}
+      if(result.status==="blocked"){setWarning(null);setAcceptWarning(false);setError(result.message);return;}
+      setWarning(null);setAcceptWarning(false);setConfirmWindow(false);await refresh();setConfirmation("Access window saved. Await lock confirmation.");
+    }catch{setError("The lock action could not be completed. Refresh and try again.");}finally{setBusy(false);}
   }
   return <div className="space-y-3 rounded-xl border border-slate-200 p-3">
     <div className="flex items-center justify-between gap-2">
@@ -53,11 +65,12 @@ export function TuyaStayControls({bookingId,data,code,checkInTime,checkOutTime,r
       {access.nominatedPasscode?<div className="rounded-md border border-amber-200 bg-amber-50 p-2"><p className="text-xs font-semibold text-amber-900">Nominated passcode (unverified)</p><p className="mt-1 font-mono text-lg tracking-wider text-slate-900">{access.nominatedPasscode}</p></div>:null}
       <p className="text-xs text-slate-500">No verified code. Do not send arrival access instructions yet.</p></div>):<p className="text-xs text-slate-500">New approved/imported stays queue automatically. Existing stays require explicit creation; manually saved codes are not replaced.</p>}
     {data.configured&&!locked?<>
-      {access?<AccessTimeFields early={early} late={late} onEarly={setEarly} onLate={setLate} checkInTime={checkInTime} checkOutTime={checkOutTime} startAt={access.startAt} endAt={access.endAt} invalid={invalidTime}/>:null}
+      {access?<AccessTimeFields early={early} late={late} onEarly={draft=>{setEarly(draft);setWarning(null);setAcceptWarning(false);}} onLate={draft=>{setLate(draft);setWarning(null);setAcceptWarning(false);}} checkInTime={checkInTime} checkOutTime={checkOutTime} startAt={access.startAt} endAt={access.endAt} invalid={invalidTime}/>:null}
       {access?<label className="block text-xs text-slate-700"><input type="checkbox" checked={confirmWindow} onChange={e=>setConfirmWindow(e.target.checked)} className="mr-2"/> I confirm the revised guest access window.</label>:null}
+      {warning?<AccessWarningPanel warnings={warning.warnings} confirmed={acceptWarning} onConfirm={setAcceptWarning}/>:null}
       <div className="flex flex-wrap gap-2">
         {!access&&!code?<Button variant="primary" size="sm" loading={busy} onClick={()=>void run(()=>prepareTuyaPasscode(bookingId))}>Create Tuya passcode</Button>:null}
-        {access?<><Button variant="primary" size="sm" loading={busy} disabled={!confirmWindow||invalidTime} onClick={()=>void run(()=>setTuyaAccessOverride(bookingId,timeDraftOverride(early,checkInTime,"early"),timeDraftOverride(late,checkOutTime,"late"),confirmWindow))}>Save access window</Button>
+        {access?<><Button variant="primary" size="sm" loading={busy} disabled={!confirmWindow||invalidTime||!!warning&&!acceptWarning} onClick={()=>void saveWindow()}>{warning?"Confirm warned access":"Save access window"}</Button>
         <Button size="sm" loading={busy} onClick={()=>void run(()=>refreshTuyaAccess())}>Verify / retry sync</Button></>:null}
       </div>
     </>:null}
@@ -126,11 +139,11 @@ export function TuyaDefaults({initial}:{initial:TuyaAccessData}) {
     </div>:null}
     <div className="space-y-3 border-t border-slate-200 pt-4">
       <h3 className="text-sm font-semibold">Automatic guest access</h3>
-      <p className="text-xs text-slate-600">A code is queued when a booking is confirmed, regardless of payment status. The early and late buffers apply only without an adjacent stay. Individual approved exceptions must preserve turnover time.</p>
+      <p className="text-xs text-slate-600">A code is queued when a booking is confirmed, regardless of payment status. Default grace periods apply when neighboring stays permit them. A manual exception with overlapping access or a short turnover requires explicit acknowledgement.</p>
       <div className="grid gap-3 sm:grid-cols-3">
         <label className="space-y-1 text-xs font-medium">Before check-in (min)<Input type="number" min={0} max={720} value={early} onChange={e=>setEarly(e.target.value)} disabled={!connection.configured}/></label>
         <label className="space-y-1 text-xs font-medium">After checkout (min)<Input type="number" min={0} max={720} value={late} onChange={e=>setLate(e.target.value)} disabled={!connection.configured}/></label>
-        <label className="space-y-1 text-xs font-medium">Cleaning gap (min)<Input type="number" min={30} max={240} value={clean} onChange={e=>setClean(e.target.value)} disabled={!connection.configured}/></label>
+        <label className="space-y-1 text-xs font-medium">Cleaning warning threshold (min)<Input type="number" min={30} max={240} value={clean} onChange={e=>setClean(e.target.value)} disabled={!connection.configured}/></label>
       </div>
       {connection.configured?<><label className="block text-xs"><input type="checkbox" checked={confirmBuffers} onChange={e=>setConfirmBuffers(e.target.checked)} className="mr-2"/> I confirm the new default access windows.</label>
         <Button variant="primary" loading={busy} disabled={!confirmBuffers||!early||!late||!clean} onClick={()=>void run(async()=>{await setTuyaAccessDefaults({earlyMinutes:Number(early),lateMinutes:Number(late),cleaningMinutes:Number(clean)},confirmBuffers);setConfirmBuffers(false);setMessage("Settings saved. Existing windows will be rechecked.");},"Settings not saved. Check for conflicting stays.")}>Save buffers</Button></>:<p className="text-xs text-slate-500">Write access remains disabled until explicitly enabled.</p>}

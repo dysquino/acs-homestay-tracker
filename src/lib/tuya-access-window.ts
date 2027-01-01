@@ -1,10 +1,22 @@
 /** Property time is always Manila, independent of the browser/server timezone. */
 const MINUTE = 60_000;
-export const DEFAULT_ACCESS_BUFFERS = { earlyMinutes: 180, lateMinutes: 180, cleaningMinutes: 60 };
+export const DEFAULT_ACCESS_BUFFERS = { earlyMinutes: 30, lateMinutes: 30, cleaningMinutes: 60 };
 export type AccessBuffers = typeof DEFAULT_ACCESS_BUFFERS;
-export type StayWindowInput = { id: string; checkIn: string; checkOut: string; earlyMinutes?: number | null; lateMinutes?: number | null; unmanaged?: boolean };
+export type StayWindowInput = { id: string; checkIn: string; checkOut: string; earlyMinutes?: number | null; lateMinutes?: number | null; unmanaged?: boolean; approvedWarnings?:string[] };
 export type AccessWindow = { start: Date; end: Date; standardStart: Date; standardEnd: Date; turnoverBefore: boolean; turnoverAfter: boolean; cleaningMinutes: number };
-export type AccessPlan = { ok: true; window: AccessWindow } | { ok: false; reason: string };
+export type AccessWarning = {key:string;bookingIds:[string,string];kind:"overlap"|"cleaning"|"unverified";firstEnd:string;secondStart:string;minutes:number;approved:boolean};
+export type AccessPlan = { ok: true; window: AccessWindow; warnings?:AccessWarning[] } | { ok: false; reason: string; window?:AccessWindow; warnings?:AccessWarning[] };
+export type OverrideWarning = {key:string;message:string};
+export type OverrideResult = {status:"saved"} | {status:"warning";warnings:OverrideWarning[];token:string} | {status:"blocked";message:string};
+
+/** Approvals bind to both exact booking windows and the cleaning threshold,
+ * never to a broad bypass or guest name. */
+export function pairWarningKey(aId:string,a:{start:Date;end:Date},bId:string,b:{start:Date;end:Date},gap:number,kind:AccessWarning["kind"]="overlap"){
+  const windows=[[aId,a.start.toISOString(),a.end.toISOString()],[bId,b.start.toISOString(),b.end.toISOString()]].sort((x,y)=>x[0].localeCompare(y[0]));
+  return JSON.stringify(["booking",kind,gap,windows]);
+}
+export function remoteWarningKey(bookingId:string,start:Date,end:Date,remoteId:string,name:string,remoteStart:Date,remoteEnd:Date,gap:number){return JSON.stringify(["remote",bookingId,start.toISOString(),end.toISOString(),remoteId,name,remoteStart.toISOString(),remoteEnd.toISOString(),gap]);}
+export function accessGap(a:{start:Date;end:Date},b:{start:Date;end:Date}) {const [first,second]=a.start<=b.start?[a,b]:[b,a];return (second.start.getTime()-first.end.getTime())/MINUTE;}
 
 export function parsePropertyTime(value: string): string {
   const m = /^(\d{1,2}):(\d{2})\s*(AM|PM)?$/i.exec(value.trim());
@@ -73,57 +85,56 @@ export function timeDraftOverride(draft:AccessTimeDraft,standardTime:string,side
   if(!draft.time)throw Error("Choose a time or use automatic timing.");
   accessOverrideMinutes(draft.time,standardTime,side);return draft.time;
 }
-/** A same-day adjacent stay cancels the default buffer on that side. Explicit
- * overrides are allowed only if every neighboring guest gets a cleaning gap.
- * Unmanaged / calendar-only neighbors don't have a known code expiry: no
- * explicit buffer toward those neighbors is permitted. Blocked maintenance
- * dates are represented as unmanaged neighbors too. */
+/** Automatic buffers are used on known adjacent stays only when the requested
+ * defaults leave a safe turnover. Manual conflicts are precise warnings, and
+ * only an explicit approval for those exact windows permits a conflict. */
 export function planAccessWindows(
   stays: StayWindowInput[], checkInTime: string, checkOutTime: string,
   buffers: AccessBuffers, calendarHealthy = true,
 ): Map<string, AccessPlan> {
   const plans = new Map<string, AccessPlan>();
   const windows = new Map<string, AccessWindow>();
+  const warnings = new Map<string,AccessWarning[]>();
+  const hard = new Map<string,string>();
   validateBuffer(buffers.earlyMinutes); validateBuffer(buffers.lateMinutes); validateBuffer(buffers.cleaningMinutes);
-  const ordered = [...stays].sort((a, b) => a.checkIn.localeCompare(b.checkIn));
+  const ordered = [...stays].sort((a, b) => a.checkIn.localeCompare(b.checkIn)||a.id.localeCompare(b.id));
+  const explicit=(v:number|null|undefined)=>v!=null;
+  // Existing larger defaults may not fit a same-day gap. If neither side is
+  // manually set, drop both automatic grace periods rather than overlap.
+  const standardGap=(at("2099-01-01",checkInTime).getTime()-at("2099-01-01",checkOutTime).getTime())/MINUTE;
+  const fallbackAuto=standardGap-buffers.earlyMinutes-buffers.lateMinutes<buffers.cleaningMinutes;
   for (const s of ordered) {
     const before = ordered.filter((o) => o.id !== s.id && o.checkOut === s.checkIn);
     const after = ordered.filter((o) => o.id !== s.id && o.checkIn === s.checkOut);
-    const overlap = ordered.some((o) => o.id !== s.id && o.checkIn < s.checkOut && s.checkIn < o.checkOut);
-    if (overlap) { plans.set(s.id, { ok: false, reason: "Overlapping reservation or blocked dates; review access manually." }); continue; }
-    const standardStart = at(s.checkIn, checkInTime), standardEnd = at(s.checkOut, checkOutTime);
-    const early = s.unmanaged ? 0 : s.earlyMinutes ?? (calendarHealthy && !before.length ? buffers.earlyMinutes : 0);
-    const late = s.unmanaged ? 0 : s.lateMinutes ?? (calendarHealthy && !after.length ? buffers.lateMinutes : 0);
-    validateBuffer(early); validateBuffer(late);
-    if ((!calendarHealthy && (early || late)) || (early && before.some(o => o.unmanaged)) || (late && after.some(o => o.unmanaged))) {
-      plans.set(s.id, { ok: false, reason: "Adjacent access is unverified or the calendar is unavailable; approve in the lock app first." }); continue;
-    }
-    const window = {
-      start: new Date(standardStart.getTime() - early * MINUTE), end: new Date(standardEnd.getTime() + late * MINUTE),
-      standardStart, standardEnd, turnoverBefore: before.length > 0, turnoverAfter: after.length > 0, cleaningMinutes: buffers.cleaningMinutes,
-    };
-    if (window.end <= window.start) { plans.set(s.id, { ok: false, reason: "Invalid access window." }); continue; }
-    windows.set(s.id, window);
-    plans.set(s.id, { ok: true, window });
+    if (ordered.some(o=>o.id!==s.id&&o.checkIn<s.checkOut&&s.checkIn<o.checkOut)) {hard.set(s.id,"Overlapping reservation or blocked dates; review access manually.");continue;}
+    const standardStart=at(s.checkIn,checkInTime),standardEnd=at(s.checkOut,checkOutTime);
+    const autoEarly=calendarHealthy&&!before.some(o=>o.unmanaged)&&!(fallbackAuto&&before.some(o=>!explicit(o.lateMinutes)))?buffers.earlyMinutes:0;
+    const autoLate=calendarHealthy&&!after.some(o=>o.unmanaged)&&!(fallbackAuto&&after.some(o=>!explicit(o.earlyMinutes)))?buffers.lateMinutes:0;
+    const early=s.unmanaged?0:s.earlyMinutes??autoEarly,late=s.unmanaged?0:s.lateMinutes??autoLate;
+    validateBuffer(early);validateBuffer(late);
+    if(!calendarHealthy&&(early||late)){hard.set(s.id,"The calendar is unavailable; cannot verify nearby access windows.");continue;}
+    const window={start:new Date(+standardStart-early*MINUTE),end:new Date(+standardEnd+late*MINUTE),standardStart,standardEnd,turnoverBefore:before.length>0,turnoverAfter:after.length>0,cleaningMinutes:buffers.cleaningMinutes};
+    if(window.end<=window.start){hard.set(s.id,"Invalid access window.");continue;}
+    windows.set(s.id,window);
   }
-  for (let i = 0; i < ordered.length; i++) {
-    for (let j = i + 1; j < ordered.length; j++) {
-      const a = ordered[i], b = ordered[j];
-      const aw = windows.get(a.id), bw = windows.get(b.id);
-      if (!aw || !bw) {
-        // A conflicting neighbor must not silently become an ignored gap.
-        if (a.checkOut === b.checkIn) {
-          if (aw) plans.set(a.id, { ok: false, reason: "Adjacent access window requires review." });
-          if (bw) plans.set(b.id, { ok: false, reason: "Adjacent access window requires review." });
-        }
-        continue;
-      }
-      if (bw.start.getTime() - aw.end.getTime() < buffers.cleaningMinutes * MINUTE) {
-        const reason = "Guest access overlaps or leaves too little turnover time.";
-        plans.set(a.id, { ok: false, reason }); plans.set(b.id, { ok: false, reason });
-      }
+  function warn(a:StayWindowInput,b:StayWindowInput,aw:AccessWindow,bw:AccessWindow,kind:AccessWarning["kind"],minutes:number){
+    const key=pairWarningKey(a.id,aw,b.id,bw,buffers.cleaningMinutes,kind);
+    const approved=(!a.unmanaged&&(a.approvedWarnings??[]).includes(key))||(!b.unmanaged&&(b.approvedWarnings??[]).includes(key));
+    const w:AccessWarning={key,bookingIds:[a.id,b.id],kind,firstEnd:aw.end.toISOString(),secondStart:bw.start.toISOString(),minutes:Math.ceil(minutes),approved};
+    for(const id of [a.id,b.id])warnings.set(id,[...(warnings.get(id)??[]),w]);
+  }
+  for(let i=0;i<ordered.length;i++)for(let j=i+1;j<ordered.length;j++){
+    const a=ordered[i],b=ordered[j],aw=windows.get(a.id),bw=windows.get(b.id);
+    if(!aw||!bw){if(a.checkOut===b.checkIn){if(aw)hard.set(a.id,"Adjacent access window requires review.");if(bw)hard.set(b.id,"Adjacent access window requires review.");}continue;}
+    const manual=(!a.unmanaged&&explicit(a.lateMinutes))||(!b.unmanaged&&explicit(b.earlyMinutes));
+    const delta=(+bw.start-+aw.end)/MINUTE;
+    if(a.checkOut===b.checkIn&&((a.unmanaged&&!b.unmanaged&&(b.earlyMinutes??0)>0)||(b.unmanaged&&!a.unmanaged&&(a.lateMinutes??0)>0)))warn(a,b,aw,bw,"unverified",0);
+    if(delta<buffers.cleaningMinutes){
+      if(manual)warn(a,b,aw,bw,delta<0?"overlap":"cleaning",delta<0?-delta:delta);
+      else {const reason="Automatic guest access overlaps or leaves too little turnover time.";hard.set(a.id,reason);hard.set(b.id,reason);}
     }
   }
+  for(const stay of ordered){const window=windows.get(stay.id),w=warnings.get(stay.id)??[];const reason=hard.get(stay.id);if(reason||!window)plans.set(stay.id,{ok:false,reason:reason??"Invalid access window."});else if(w.some(x=>!x.approved))plans.set(stay.id,{ok:false,reason:"Manual access overlaps or leaves too little turnover time; admin approval required.",window,warnings:w});else plans.set(stay.id,{ok:true,window,warnings:w});}
   return plans;
 }
 export function formatAccessTime(iso: string) {

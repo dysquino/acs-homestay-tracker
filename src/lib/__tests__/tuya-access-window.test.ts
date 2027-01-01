@@ -9,26 +9,36 @@ function window(stays: Parameters<typeof planAccessWindows>[0],id="a",healthy=tr
   return result.window;
 }
 describe("Manila guest access windows",()=>{
-  it("uses the 3-hour buffer on empty adjacent nights",()=>{
+  it("uses 30-minute buffers on every safe stay",()=>{
     const w=window([a]);
-    expect(w.start.toISOString()).toBe("2027-01-10T03:00:00.000Z"); // 11AM Manila
-    expect(w.end.toISOString()).toBe("2027-01-12T06:00:00.000Z"); // 2PM Manila
+    expect(w.start.toISOString()).toBe("2027-01-10T05:30:00.000Z"); // 1:30 PM Manila
+    expect(w.end.toISOString()).toBe("2027-01-12T03:30:00.000Z"); // 11:30 AM Manila
   });
-  it("removes both conflicting default buffers at same-day turnover",()=>{
-    expect(window([a,b],"a").end.toISOString()).toBe("2027-01-12T03:00:00.000Z");
-    expect(window([a,b],"b").start.toISOString()).toBe("2027-01-12T06:00:00.000Z");
+  it("retains 30-minute grace on both sides of a two-hour turnover",()=>{
+    expect(window([a,b],"a").end.toISOString()).toBe("2027-01-12T03:30:00.000Z");
+    expect(window([a,b],"b").start.toISOString()).toBe("2027-01-12T05:30:00.000Z");
   });
   it("allows an early exception when at least one hour remains to clean",()=>{
-    const w=window([a,{...b,earlyMinutes:120}],"b");
-    expect(w.start.toISOString()).toBe("2027-01-12T04:00:00.000Z");
+    const w=window([a,{...b,earlyMinutes:90}],"b");
+    expect(w.start.toISOString()).toBe("2027-01-12T04:30:00.000Z");
   });
-  it("rejects overlapping overrides and insufficient cleaning gap for both guests",()=>{
+  it("requires exact administrator approval for short turnover on a manual change",()=>{
     const p=plan([{...a,lateMinutes:90},{...b,earlyMinutes:90}]);
     expect(p.get("a")).toMatchObject({ok:false,reason:expect.stringMatching(/turnover/)});
     expect(p.get("b")?.ok).toBe(false);
+    const warning=p.get("b")?.warnings?.[0];expect(warning).toMatchObject({kind:"cleaning",minutes:0,approved:false});
+    const approved=plan([{...a,lateMinutes:90},{...b,earlyMinutes:90,approvedWarnings:[warning!.key]}]);
+    expect(approved.get("a")?.ok).toBe(true);expect(approved.get("b")?.ok).toBe(true);
+    expect(plan([{...a,lateMinutes:120},{...b,earlyMinutes:90,approvedWarnings:[warning!.key]}]).get("b")?.ok).toBe(false);
   });
-  it("does not allow an override toward a calendar-only or manual guest",()=>{
-    expect(plan([{...a,unmanaged:true},{...b,earlyMinutes:60}]).get("b")?.ok).toBe(false);
+  it("allows a specific manual overlap only after confirmation; never automatic overlaps",()=>{
+    const proposed=plan([a,{...b,earlyMinutes:180}]);const warning=proposed.get("b")?.warnings?.[0];expect(warning).toMatchObject({kind:"overlap",minutes:30,approved:false});
+    const approved=plan([a,{...b,earlyMinutes:180,approvedWarnings:[warning!.key]}]);expect(approved.get("a")?.ok).toBe(true);expect(approved.get("b")?.ok).toBe(true);
+    const legacy=planAccessWindows([a,b],"2:00 PM","11:00 AM",{earlyMinutes:180,lateMinutes:180,cleaningMinutes:60});
+    expect(legacy.get("a")?.window?.end.toISOString()).toBe("2027-01-12T03:00:00.000Z");expect(legacy.get("b")?.window?.start.toISOString()).toBe("2027-01-12T06:00:00.000Z");
+  });
+  it("requires an additional warning for unverified calendar-only or manual guest access",()=>{
+    const p=plan([{...a,unmanaged:true},{...b,earlyMinutes:60}]).get("b");expect(p?.ok).toBe(false);expect(p?.warnings?.some(w=>w.kind==="unverified")).toBe(true);
     expect(window([{...a,unmanaged:true},b],"b").start.toISOString()).toBe("2027-01-12T06:00:00.000Z");
   });
   it("does not add grace time when calendar is unavailable",()=>{
