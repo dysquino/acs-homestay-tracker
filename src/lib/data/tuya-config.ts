@@ -83,5 +83,6 @@ export async function connectionSummary(){
     hasSavedConnection:!!row,testedAt:row?.testedAt?.toISOString()??null,
     deviceLabel:ready ? "••••"+ready.deviceId.slice(-4):null,
     emergencyDisabled:process.env.TUYA_LOCK_ENABLED==="false",
+    schedulerReady:!!process.env.CRON_SECRET,
     credentialError:!!row&&!ready};
 }

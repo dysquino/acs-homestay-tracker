@@ -16,6 +16,7 @@ export type TuyaAccessData = {
   testedAt: string | null;
   deviceLabel: string | null;
   emergencyDisabled: boolean;
+  schedulerReady: boolean;
   credentialError: boolean;
   enabled: boolean;
   buffers: AccessBuffers;

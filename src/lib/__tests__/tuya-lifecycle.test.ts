@@ -51,6 +51,11 @@ describe("Tuya booking lifecycle (mock lock; no network)",()=>{
     expect(await syncTuyaAccess()).toMatchObject({skipped:expect.any(String)});
     expect(mocks.remote.create).not.toHaveBeenCalled();
   });
+  it("re-reads the pause switch after the sync lease is acquired",async()=>{
+    mocks.db.tuyaAccessLease.updateMany.mockImplementationOnce(async()=>{vi.stubEnv("TUYA_LOCK_ENABLED","false");return {count:1};});
+    expect(await syncTuyaAccess()).toMatchObject({skipped:expect.any(String)});
+    expect(mocks.remote.create).not.toHaveBeenCalled();
+  });
   it("queues only new confirmed bookings, does not replace manually saved codes, and does not require payout",async()=>{
     mocks.db.tuyaStayAccess.findUnique.mockResolvedValue(null);
     await enqueueTuyaAccess(mocks.db as never,booking);

@@ -241,9 +241,12 @@ async function syncOne(row: TuyaStayAccess, plan: AccessPlan | undefined, cfg: T
 }
 
 export async function syncTuyaAccess() {
-  const cfg = await getRuntimeTuyaConfig();
-  if (!cfg) return { ok: true, skipped: "Tuya not enabled or configured" };
+  // Re-read the enable switch under the same lease as credential changes;
+  // a worker that began before Pause must never issue a code after Pause.
+  if(!tuyaInstalled())return {ok:true,skipped:"Tuya not enabled or configured"};
   return withTuyaLease(async () => {
+    const cfg = await getRuntimeTuyaConfig();
+    if (!cfg || !process.env.CRON_SECRET) return { ok: true, skipped: "Tuya not enabled or configured" };
     const deadline = Date.now()+40_000;
     const client = new TuyaClient(cfg), plans = await loadTuyaPlans();
     const rows = await prisma.tuyaStayAccess.findMany({ where: { status: { notIn: STOPPED } } });
@@ -292,9 +295,9 @@ export async function readTuyaAccess(): Promise<{ data: TuyaAccessData; passcode
 }
 
 export async function verifyManagedCodeForCopy(bookingId:string): Promise<boolean> {
-  const cfg=await getRuntimeTuyaConfig();
-  if(!cfg) return false;
   return withTuyaLease(async()=>{
+    const cfg=await getRuntimeTuyaConfig();
+    if(!cfg) return false;
     const row=await prisma.tuyaStayAccess.findUnique({where:{bookingId}});
     if(!row||row.status!=="CONFIRMED"||!row.remoteId||row.deviceId!==cfg.deviceId||!row.startAt||!row.endAt||row.endAt<=new Date()) return false;
     try {

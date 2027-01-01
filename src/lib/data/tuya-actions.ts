@@ -141,6 +141,7 @@ export async function setTuyaConnectionEnabled(enabled:boolean,confirmed:boolean
     if(!row)throw new ValidationError("Save credentials first.");
     if(enabled){
       if(process.env.TUYA_LOCK_ENABLED==="false")throw new ValidationError("Deployment emergency lock pause is on.");
+      if(!process.env.CRON_SECRET)throw new ValidationError("Scheduled lock reconciliation is not configured.");
       if(!row.testedAt||Date.now()-+row.testedAt>24*60*60_000||!await getRuntimeTuyaConfig(true))throw new ValidationError("Run a successful connection test first.");
     }
     await prisma.tuyaLockConnection.update({where:{id:"default"},data:{enabled}});
