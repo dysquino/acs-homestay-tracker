@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { accessOverrideDay, accessOverrideMinutes, accessOverrideTime, DEFAULT_ACCESS_BUFFERS, parsePropertyTime, planAccessWindows } from "../tuya-access-window";
+import { accessOverrideDay, accessOverrideMinutes, accessOverrideTime, accessTimeDraft, effectiveAccessTime, timeDraftOverride, DEFAULT_ACCESS_BUFFERS, parsePropertyTime, planAccessWindows } from "../tuya-access-window";
 const a = {id:"a",checkIn:"2027-01-10",checkOut:"2027-01-12"};
 const b = {id:"b",checkIn:"2027-01-12",checkOut:"2027-01-14"};
 function plan(stays: Parameters<typeof planAccessWindows>[0], healthy=true) {return planAccessWindows(stays,"2:00 PM","11:00 AM",DEFAULT_ACCESS_BUFFERS,healthy);}
@@ -71,5 +71,21 @@ describe("admin Manila time overrides",()=>{
     const early=accessOverrideMinutes("13:00","2:00 PM","early");
     const late=accessOverrideMinutes("12:30","11:00 AM","late");
     expect(plan([{...a,lateMinutes:late},{...b,earlyMinutes:early}]).get("b")?.ok).toBe(false);
+  });
+});
+
+describe("effective access time editor",()=>{
+  it("shows actual automatic times while preserving automatic behavior on save",()=>{
+    const start=accessTimeDraft("2027-01-13T03:00:00Z",null,"2:00 PM","early");
+    const end=accessTimeDraft("2027-01-17T03:00:00Z",null,"11:00 AM","late");
+    expect(start).toEqual({time:"11:00",automatic:true});expect(end).toEqual({time:"11:00",automatic:true});
+    expect(timeDraftOverride(start,"2:00 PM","early")).toBeNull();expect(timeDraftOverride(end,"11:00 AM","late")).toBeNull();
+    expect(timeDraftOverride({time:"12:30",automatic:false},"2:00 PM","early")).toBe("12:30");
+  });
+  it("uses explicit stored overrides and keeps the other side automatic",()=>{
+    expect(accessTimeDraft("2027-01-13T03:00:00Z",60,"2:00 PM","early")).toEqual({time:"13:00",automatic:false});
+    expect(timeDraftOverride({time:"13:00",automatic:true},"2:00 PM","early")).toBeNull();
+    expect(effectiveAccessTime(null,"11:00 AM")).toBe("11:00");
+    expect(()=>timeDraftOverride({time:"",automatic:false},"2:00 PM","early")).toThrow();
   });
 });
