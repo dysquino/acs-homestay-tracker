@@ -80,10 +80,11 @@ describe("guest message templates", () => {
     expect(suggestDoorPasscode({ ...booking, source: "airbnb" }, "12345")).toBe("");
   });
 
-  it("suggests a stable seven-digit code with a trailing hash", () => {
-    const suggestion = suggestDoorPasscode({ ...booking, contactInfo: "+63 917 123 4567" });
-    expect(suggestion).toMatch(/^000\d{4}#$/);
-    expect(suggestDoorPasscode({ ...booking, contactInfo: "+63 917 123 4567" })).toBe(suggestion);
-    expect(suggestDoorPasscode({ ...booking, checkIn: "2026-10-21" })).not.toBe(suggestion);
+  it("nominates the direct phone's last four digits, preserving zeros and ignoring stay date", () => {
+    expect(suggestDoorPasscode({ ...booking, contactInfo: "+63 917 123 4567" })).toBe("0004567#");
+    expect(suggestDoorPasscode({ ...booking, contactInfo: "(0917) 123-0042", checkIn: "2026-10-21" })).toBe("0000042#");
+    for (const contactInfo of ["", "guest1234@example.com", "1234", "0917***0042", "09171230042 ext 4"]) {
+      expect(suggestDoorPasscode({ ...booking, contactInfo })).toBe("");
+    }
   });
 });

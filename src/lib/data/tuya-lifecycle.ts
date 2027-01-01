@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { after } from "next/server";
 import type { Prisma, TuyaStayAccess } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { directPhonePin } from "@/lib/phone-passcode";
 import { homestayToday } from "@/lib/booking-link";
 import { generatePin, openPin, sealPin, TuyaClient, TuyaNotSent, TuyaRejected, tuyaEnabled, type RemotePassword, type TuyaConfig } from "@/lib/tuya-client";
 import { DEFAULT_ACCESS_BUFFERS, planAccessWindows, type AccessPlan, type StayWindowInput } from "@/lib/tuya-access-window";
@@ -204,7 +205,20 @@ async function syncOne(row: TuyaStayAccess, plan: AccessPlan | undefined, cfg: T
     if (remoteList.filter(p => p.phase !== 0 && (p.invalid_time ?? Infinity) > +now/1000).length >= 10) {
       await transition(row,"QUEUED",{},"Lock capacity is full; queued for a later check."); return;
     }
-    const pin = generatePin();
+    // Owner-approved phone-based PINs apply only to new direct booking
+    // credentials. Never alter an already issued or ambiguous credential.
+    const booking = await prisma.booking.findUnique({where:{id:row.bookingId},select:{source:true,contactInfo:true}});
+    if (!booking) { await transition(row,"REVIEW",{},"Booking is missing; review linked access."); return; }
+    const nominated = booking.source === "DIRECT" ? directPhonePin(booking.contactInfo) : undefined;
+    let pin = generatePin();
+    if (nominated) {
+      // Do not reuse a known scheduled/live credential, including a lost
+      // creation response. Tuya may also reject duplicates outside the tracker.
+      const others = await prisma.tuyaStayAccess.findMany({where:{bookingId:{not:row.bookingId},deviceId:row.deviceId,status:{notIn:STOPPED},pinCipher:{not:null}},select:{bookingId:true,pinCipher:true}});
+      const used = new Set(others.filter(other=>other.bookingId!==row.bookingId&&other.pinCipher).map(other=>openPin(other.pinCipher!,cfg.pinKey,other.bookingId)));
+      if (!used.has(nominated)) pin=nominated;
+      else while (used.has(pin)) pin=generatePin();
+    }
     // Save intent BEFORE the external mutation, so a crash never retries blindly.
     row = await transition(row, "CREATING", { pinCipher: sealPin(pin,cfg.pinKey,row.bookingId), startAt: start, endAt: end });
     try {

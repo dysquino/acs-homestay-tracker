@@ -22,7 +22,7 @@ vi.mock("../tuya-client",async importOriginal=>{
 import { enqueueTuyaAccess, guestPasswordName, readTuyaAccess, remoteConfirmed, remoteOverlaps, revokeBeforeBookingDelete, syncTuyaAccess, withTuyaLease } from "../data/tuya-lifecycle";
 import { getTuyaConfig, sealPin } from "../tuya-client";
 
-const booking={id:"b1",guestName:"Sample Guest",checkIn:new Date("2099-01-10"),checkOut:new Date("2099-01-12")};
+const booking={id:"b1",guestName:"Sample Guest",source:"AIRBNB",contactInfo:"+63 917 123 4567",checkIn:new Date("2099-01-10"),checkOut:new Date("2099-01-12")};
 const start=new Date("2099-01-10T03:00:00Z"),end=new Date("2099-01-12T06:00:00Z");
 function base():TuyaStayAccess {return {bookingId:"b1",deviceId:"synthetic-lock",remoteName:"acs-test",remoteId:null,pinCipher:null,status:"QUEUED",startAt:null,endAt:null,earlyMinutes:null,lateMinutes:null,verifiedAt:null,lastError:null,createdAt:new Date(),updatedAt:new Date()};}
 let row:TuyaStayAccess;
@@ -68,13 +68,34 @@ describe("Tuya booking lifecycle (mock lock; no network)",()=>{
   it("creates one encrypted PIN, validates identity and exact window, then exposes only a seven-digit verified code",async()=>{
     await syncTuyaAccess();
     expect(mocks.remote.create).toHaveBeenCalledOnce();
-    expect(mocks.remote.create).toHaveBeenCalledWith("acs-test",expect.stringMatching(/^\d{7}$/),start,end);
+    expect(mocks.remote.create).toHaveBeenCalledWith("acs-test",expect.stringMatching(/^[1-9]\d{6}$/),start,end);
     expect(row.status).toBe("CONFIRMED");expect(row.remoteId).toBe("42");
     const result=await readTuyaAccess();
     expect(result.passcodes.b1).toMatch(/^\d{7}#$/);
     expect(JSON.stringify(result.data)).not.toContain(row.pinCipher);
     await syncTuyaAccess();
     expect(mocks.remote.create).toHaveBeenCalledOnce();
+  });
+  it("creates the nominated phone PIN for a new direct stay",async()=>{
+    mocks.db.booking.findUnique.mockResolvedValue({...booking,source:"DIRECT",contactInfo:"+63 917 123 0042"});
+    await syncTuyaAccess();
+    expect(mocks.remote.create).toHaveBeenCalledWith("acs-test","0000042",start,end);
+    expect((await readTuyaAccess()).passcodes.b1).toBe("0000042#");
+    mocks.db.booking.findUnique.mockResolvedValue({...booking,source:"DIRECT",contactInfo:"+63 917 123 9999"});
+    await syncTuyaAccess();
+    expect(mocks.remote.create).toHaveBeenCalledOnce();
+    expect((await readTuyaAccess()).passcodes.b1).toBe("0000042#");
+  });
+  it("keeps random PINs for Airbnb and invalid direct contacts",async()=>{
+    mocks.db.booking.findUnique.mockResolvedValue({...booking,source:"DIRECT",contactInfo:"guest0042@example.com"});
+    await syncTuyaAccess();
+    expect(mocks.remote.create).toHaveBeenCalledWith("acs-test",expect.stringMatching(/^[1-9]\d{6}$/),start,end);
+  });
+  it("uses random fallback instead of reusing another managed PIN",async()=>{
+    mocks.db.booking.findUnique.mockResolvedValue({...booking,source:"DIRECT",contactInfo:"+63 917 123 0042"});
+    mocks.db.tuyaStayAccess.findMany.mockImplementation(async(query)=>query?.where?.bookingId?.not ? [{bookingId:"b2",pinCipher:sealPin("0000042",getTuyaConfig()!.pinKey,"b2")}] : [row]);
+    await syncTuyaAccess();
+    expect(mocks.remote.create).toHaveBeenCalledWith("acs-test",expect.stringMatching(/^[1-9]\d{6}$/),start,end);
   });
   it("shows a nominated PIN to admins while keeping it out of verified guest messages",async()=>{
     expect((await readTuyaAccess()).data.stays.b1.nominatedPasscode).toBeNull();
