@@ -107,7 +107,7 @@ describe("cleanings", () => {
     expect(() => validateCleaning(clean)).not.toThrow();
     expect(() => validateCleaning({ ...clean, paymentAmount: 0 })).not.toThrow();
   });
-  it("accepts no-cleaner-needed only as completed, unassigned, and zero-cost", () => {
+  it("accepts waived payment for assigned or unassigned, scheduled or completed cleaning", () => {
     const notRequired = {
       ...clean,
       status: "completed" as const,
@@ -115,8 +115,8 @@ describe("cleanings", () => {
       paymentAmount: 0,
     };
     expect(() => validateCleaning(notRequired)).not.toThrow();
-    expect(() => validateCleaning({ ...notRequired, status: "scheduled" })).toThrow();
-    expect(() => validateCleaning({ ...notRequired, cleanerName: "Ate Nene" })).toThrow();
+    expect(() => validateCleaning({ ...notRequired, status: "scheduled" })).not.toThrow();
+    expect(() => validateCleaning({ ...notRequired, cleanerName: "Ate Nene" })).not.toThrow();
     expect(() => validateCleaning({ ...notRequired, paymentAmount: 500 })).toThrow();
   });
   it.each([

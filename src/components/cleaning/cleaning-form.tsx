@@ -127,8 +127,6 @@ function CleaningFields({
       if (paymentStatus === "not_required") {
         return {
           ...current,
-          cleanerName: "",
-          status: "completed",
           paymentAmount: "0",
           paymentStatus,
           payoutDate: "",
@@ -137,9 +135,10 @@ function CleaningFields({
       if (current.paymentStatus === "not_required") {
         return {
           ...current,
-          status: paymentStatus === "paid" ? "completed" : "scheduled",
+          status: paymentStatus === "paid" ? "completed" : current.status,
           paymentAmount: String(DEFAULT_CLEANING_FEE),
           paymentStatus,
+          payoutDate: paymentStatus === "paid" ? today() : "",
         };
       }
       return {
@@ -228,7 +227,6 @@ function CleaningFields({
                 value={form.cleanerName}
                 onChange={(e) => set("cleanerName", e.target.value)}
                 placeholder="Unassigned"
-                disabled={form.paymentStatus === "not_required"}
                 autoFocus
               />
               <datalist id="cleaner-names">
@@ -267,7 +265,6 @@ function CleaningFields({
               id={id}
               value={form.status}
               onChange={(e) => set("status", e.target.value as CleaningStatus)}
-              disabled={form.paymentStatus === "not_required"}
             >
               {CLEANING_STATUSES.map((o) => (
                 <option key={o.value} value={o.value}>
@@ -296,7 +293,7 @@ function CleaningFields({
             form.paymentStatus === "paid"
               ? "Saved as an expense (Cleaning payment). Set back to Unpaid to remove it."
               : form.paymentStatus === "not_required"
-                ? "Use when nobody cleaned and no payout or expense is needed."
+                ? "Use for complimentary or owner cleaning when no payout is needed."
                 : undefined
           }
         >
@@ -333,7 +330,7 @@ function CleaningFields({
 
         {form.paymentStatus === "not_required" ? (
           <p className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600 sm:col-span-2">
-            This closes the turnover with no cleaner and no payment. It will not create an expense or appear in unpaid-cleaner reminders.
+            No cleaner payment or expense is needed. Keep the cleaner and mark the turnover completed when cleaning is done.
           </p>
         ) : null}
 

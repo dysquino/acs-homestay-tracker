@@ -132,8 +132,14 @@ describe("action items", () => {
     expect(items[0].title).toBe("Pay Ate Nene ₱500");
   });
 
-  it("a cleaning with no payout required produces no action", () => {
-    expect(ids({ cleaning: [cleaning({ status: "completed", paymentStatus: "not_required", paymentAmount: 0, cleanerName: "" })] })).toEqual([]);
+  it("a completed cleaning with no payout required produces no payment action, even when assigned", () => {
+    for (const cleanerName of ["", "Kalur"]) {
+      expect(ids({ cleaning: [cleaning({ status: "completed", paymentStatus: "not_required", paymentAmount: 0, cleanerName })] })).toEqual([]);
+    }
+  });
+
+  it("a scheduled complimentary cleaning still needs completion", () => {
+    expect(ids({ cleaning: [cleaning({ status: "scheduled", date: "2026-10-11", paymentStatus: "not_required", paymentAmount: 0, cleanerName: "Kalur" })] })).toEqual(["done-c:overdue"]);
   });
 
   it("7. unrefunded expenses: one row per person, 'soon' once older than 14 days", () => {

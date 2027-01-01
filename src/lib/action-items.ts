@@ -140,7 +140,7 @@ export function buildActionItems(input: ActionInput): ActionItem[] {
     const who = c.cleanerName.trim();
     if (c.status === "scheduled" && c.date < today && !who) {
       // A past date does not prove that cleaning happened. Review it so the
-      // owner can either assign someone or explicitly choose "Not required".
+      // owner can assign someone or close the turnover if no cleaning is needed.
       items.push({
         id: `review-${c.id}`,
         urgency: "overdue",
