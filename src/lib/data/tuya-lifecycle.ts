@@ -6,7 +6,7 @@ import { prisma } from "@/lib/prisma";
 import { directPhonePin } from "@/lib/phone-passcode";
 import { homestayToday } from "@/lib/booking-link";
 import { generatePin, openPin, sealPin, TuyaClient, TuyaNotSent, TuyaRejected, tuyaEnabled, type RemotePassword, type TuyaConfig } from "@/lib/tuya-client";
-import { DEFAULT_ACCESS_BUFFERS, planAccessWindows, type AccessPlan, type StayWindowInput } from "@/lib/tuya-access-window";
+import { DEFAULT_ACCESS_BUFFERS, planAccessWindows, accessGap, pairWarningKey, remoteWarningKey, formatAccessTime, type AccessPlan, type StayWindowInput, type OverrideWarning } from "@/lib/tuya-access-window";
 import type { TuyaAccessData } from "@/lib/tuya-access-types";
 import { ValidationError } from "@/lib/validation";
 import { dateToISO } from "./mappers";
@@ -78,10 +78,10 @@ export function requestTuyaSync() {
   after(async () => { try { await syncTuyaAccess(); } catch { /* retry via cron; never leak payloads */ } });
 }
 
-export async function loadTuyaPlans(): Promise<Map<string, AccessPlan>> {
+export async function loadTuyaPlans(candidate?:{bookingId:string;earlyMinutes:number|null;lateMinutes:number|null;approvedWarnings:string[]}): Promise<Map<string, AccessPlan>> {
   const [bookings, access, settings, property, calendar, blocks] = await Promise.all([
     prisma.booking.findMany({ select: { id: true, checkIn: true, checkOut: true } }),
-    prisma.tuyaStayAccess.findMany({ select: { bookingId: true, earlyMinutes: true, lateMinutes: true, status: true } }),
+    prisma.tuyaStayAccess.findMany({ select: { bookingId: true, earlyMinutes: true, lateMinutes: true, status: true, approvedWarnings:true } }),
     prisma.tuyaAccessSettings.findUnique({ where: { id: "default" } }),
     prisma.homestaySettings.findUnique({ where: { id: "default" }, select: { checkInTime: true, checkOutTime: true } }),
     airbnbBlocks(),
@@ -89,11 +89,11 @@ export async function loadTuyaPlans(): Promise<Map<string, AccessPlan>> {
   ]);
   const byId = new Map(access.map(a => [a.bookingId, a]));
   const stays: StayWindowInput[] = bookings.map(b => {
-    const a = byId.get(b.id);
-    return { id: b.id, checkIn: dateToISO(b.checkIn), checkOut: dateToISO(b.checkOut), earlyMinutes: a?.earlyMinutes, lateMinutes: a?.lateMinutes,
+    const a = byId.get(b.id);const proposed=candidate?.bookingId===b.id?candidate:a;
+    return { id: b.id, checkIn: dateToISO(b.checkIn), checkOut: dateToISO(b.checkOut), earlyMinutes: proposed?.earlyMinutes, lateMinutes: proposed?.lateMinutes,approvedWarnings:proposed?.approvedWarnings,
       unmanaged: !a || STOPPED.includes(a.status) || a.status === "REVOKING" };
   });
-  for (const [i,b] of [...calendar.blocks,...calendar.finished.filter(r=>r.checkOut>=homestayToday())].entries()) stays.push({ id: `ical:${i}`, checkIn: b.checkIn, checkOut: b.checkOut, unmanaged: true });
+  for (const [i,b] of [...calendar.blocks,...calendar.finished.filter(r=>r.checkOut>=homestayToday())].entries()) stays.push({ id: `ical:${b.code??`${b.checkIn}:${b.checkOut}:${i}`}`, checkIn: b.checkIn, checkOut: b.checkOut, unmanaged: true });
   for (const b of blocks) stays.push({ id: `blocked:${b.id}`, checkIn: dateToISO(b.startDate), checkOut: dateToISO(b.endDate), unmanaged: true });
   return planAccessWindows(stays, property?.checkInTime ?? "2:00 PM", property?.checkOutTime ?? "11:00 AM",
     settings ?? DEFAULT_ACCESS_BUFFERS, calendar.status.enabled && !!calendar.status.fetchedAt && !calendar.status.error);
@@ -114,13 +114,36 @@ export function remoteOverlaps(p: RemotePassword, start: Date, end: Date, ownId?
   return p.effective_time < end.getTime()/1000 + gapMinutes*60 && p.invalid_time > start.getTime()/1000 - gapMinutes*60;
 }
 
-/** Staff access can occupy the turnover interval, but cannot overlap a guest.
- * Unknown/vendor-only credentials retain the conservative cleaning gap. */
-export async function guestRemoteConflict(list:RemotePassword[],start:Date,end:Date,ownId:string|null,gap:number,deviceId:string){
-  if(!list.length)return false;
-  const staff=await prisma.tuyaStayAccess.findMany({where:{isStandalone:true,deviceId,remoteId:{not:null}},select:{isStandalone:true,remoteId:true,remoteName:true,pendingName:true}});
-  return list.some(p=>remoteOverlaps(p,start,end,ownId,staff.some(r=>r.isStandalone&&r.remoteId===idOf(p)&&(r.remoteName===p.name||r.pendingName===p.name))?0:gap));
+/** Exact remote conflicts can be acknowledged only for a deliberate manual
+ * override. Unknown/malformed remote identity or times cannot be approved. */
+type ConflictOwner=Pick<TuyaStayAccess,"bookingId"|"earlyMinutes"|"lateMinutes"|"approvedWarnings">;
+export async function guestRemoteWarnings(list:RemotePassword[],start:Date,end:Date,ownId:string|null,gap:number,deviceId:string,owner?:ConflictOwner,planKeys:string[]=[]):Promise<Array<OverrideWarning&{approved:boolean}>>{
+  if(!list.length)return [];
+  const records=await prisma.tuyaStayAccess.findMany({where:{deviceId,remoteId:{not:null}},select:{bookingId:true,isStandalone:true,remoteId:true,remoteName:true,pendingName:true,earlyMinutes:true,lateMinutes:true,approvedWarnings:true}});
+  const warnings:Array<OverrideWarning&{approved:boolean}>=[];
+  const window={start,end};
+  for(const p of list){
+    const remoteId=idOf(p);const other=records.find(r=>r.remoteId===remoteId&&(r.remoteName===p.name||r.pendingName===p.name));
+    const required=other?.isStandalone?0:gap;
+    if(!remoteOverlaps(p,start,end,ownId,required))continue;
+    const rs=new Date((p.effective_time??NaN)*1000),re=new Date((p.invalid_time??NaN)*1000);
+    if(!remoteId||typeof p.name!=="string"||!p.name||!Number.isFinite(+rs)||!Number.isFinite(+re)||re<=rs)throw new ValidationError("A lock credential has unknown identity or validity. Review it in Tuya before changing access.");
+    const remoteWindow={start:rs,end:re},delta=accessGap(window,remoteWindow),kind=delta<0?"overlap":"cleaning";
+    const pair=owner&&other&&!other.isStandalone?pairWarningKey(owner.bookingId,window,other.bookingId,remoteWindow,gap,kind):null;
+    const manual=!!owner&&(owner.earlyMinutes!=null||owner.lateMinutes!=null),otherManual=!!other&&(other.earlyMinutes!=null||other.lateMinutes!=null);
+    const pairApproved=!!pair&&(manual||otherManual)&&((owner?.approvedWarnings??[]).includes(pair)||(other?.approvedWarnings??[]).includes(pair));
+    const remoteKey=remoteWarningKey(owner?.bookingId??"",start,end,remoteId,p.name,rs,re,required);
+    const approved=pairApproved||(manual&&(owner?.approvedWarnings??[]).includes(remoteKey));
+    const key=pair&&(pairApproved||planKeys.includes(pair))?pair:remoteKey;
+    const remoteLabel=p.name.replace(/-[0-9a-f]{16}$/,"");
+    const period=`${formatAccessTime(rs.toISOString())} – ${formatAccessTime(re.toISOString())}`;
+    const overlapMinutes=Math.ceil(Math.min(+end,+re)-Math.max(+start,+rs))/60_000;
+    const message=delta<0?`${remoteLabel} (${period}) overlaps this access window by ${Math.ceil(overlapMinutes)} min. Both PINs could open the lock at the same time.`:`${remoteLabel} (${period}) leaves only ${Math.floor(delta)} min between access windows (usual cleaning gap: ${required} min).`;
+    warnings.push({key,message,approved});
+  }
+  return warnings;
 }
+export async function guestRemoteConflict(list:RemotePassword[],start:Date,end:Date,ownId:string|null,gap:number,deviceId:string,owner?:ConflictOwner){return (await guestRemoteWarnings(list,start,end,ownId,gap,deviceId,owner)).some(w=>!w.approved);}
 const clearPending = {pendingName:null,pendingPinCipher:null,pendingStartAt:null,pendingEndAt:null};
 function matchesRevocation(remote:RemotePassword,row:TuyaStayAccess) {
   return remoteMatches(remote,row) || (!!row.remoteId && !!row.pendingName && remoteMatches(remote,{remoteId:row.remoteId,remoteName:row.pendingName}));
@@ -275,7 +298,7 @@ async function syncOne(row: TuyaStayAccess, plan: AccessPlan | undefined, cfg: T
     row = await transition(row, "SYNCING", { remoteId: idOf(matches[0]) });
   }
   const remoteList = await client.list();
-  if (await guestRemoteConflict(remoteList,start,end,row.remoteId,window.cleaningMinutes,row.deviceId)) {
+  if (await guestRemoteConflict(remoteList,start,end,row.remoteId,window.cleaningMinutes,row.deviceId,row)) {
     await transition(row, "REVIEW", {}, "Another temporary lock code overlaps this window. Review in Tuya."); return;
   }
   if (!row.remoteId) {
@@ -384,7 +407,7 @@ export async function readTuyaAccess(): Promise<{ data: TuyaAccessData; passcode
   const cfg = await getRuntimeTuyaConfig();
   for (const r of rows) {
     if(r.isStandalone)continue;
-    data.stays[r.bookingId] = { status:r.status, startAt:r.startAt?.toISOString()??null,endAt:r.endAt?.toISOString()??null,verifiedAt:r.verifiedAt?.toISOString()??null,earlyMinutes:r.earlyMinutes,lateMinutes:r.lateMinutes,reason:r.lastError, passwordName:r.remoteName, nominatedPasscode:null };
+    data.stays[r.bookingId] = { status:r.status, startAt:r.startAt?.toISOString()??null,endAt:r.endAt?.toISOString()??null,verifiedAt:r.verifiedAt?.toISOString()??null,earlyMinutes:r.earlyMinutes,lateMinutes:r.lateMinutes,reason:r.lastError??((r.approvedWarnings??[]).length?"Admin-approved manual access exception recorded.":null), passwordName:r.remoteName, nominatedPasscode:null };
     const verified = r.status === "CONFIRMED" && !!r.verifiedAt;
     const editing = r.status === "EDIT_SYNCING" && !!r.remoteId;
     const nominated = r.status === "SYNCING" && !!r.remoteId || editing;
@@ -413,7 +436,7 @@ export async function verifyManagedCodeForCopy(bookingId:string): Promise<boolea
       const plan=(await loadTuyaPlans()).get(bookingId);
       if(!plan?.ok || +row.startAt < +plan.window.start || +row.endAt!==+plan.window.end) throw new Error("Access window changed");
       const client=new TuyaClient(cfg);
-      if(await guestRemoteConflict(await client.list(),row.startAt!,row.endAt!,row.remoteId,plan.window.cleaningMinutes,row.deviceId)) throw new Error("Overlapping access");
+      if(await guestRemoteConflict(await client.list(),row.startAt!,row.endAt!,row.remoteId,plan.window.cleaningMinutes,row.deviceId,row)) throw new Error("Overlapping access");
       const remote=await client.get(row.remoteId);
       if(remoteMatches(remote,row)&&remoteConfirmed(remote,row.startAt,row.endAt)) {
         await prisma.tuyaStayAccess.update({where:{bookingId},data:{verifiedAt:new Date()}});

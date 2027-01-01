@@ -19,12 +19,12 @@ vi.mock("../tuya-client",async importOriginal=>{
   const actual=await importOriginal<typeof import("../tuya-client")>();
   return {...actual,TuyaClient:vi.fn(function(){return mocks.remote;})};
 });
-import { createStandaloneCredential, enqueueTuyaAccess, guestPasswordName, guestRemoteConflict, readTuyaAccess, reconcilePendingEdit, reconcileStandalone, revokeLocked, stagePasscodeEdit, remoteConfirmed, remoteOverlaps, revokeBeforeBookingDelete, syncTuyaAccess, withTuyaLease } from "../data/tuya-lifecycle";
+import { createStandaloneCredential, enqueueTuyaAccess, guestPasswordName, guestRemoteConflict, guestRemoteWarnings, readTuyaAccess, reconcilePendingEdit, reconcileStandalone, revokeLocked, stagePasscodeEdit, remoteConfirmed, remoteOverlaps, revokeBeforeBookingDelete, syncTuyaAccess, withTuyaLease } from "../data/tuya-lifecycle";
 import { getTuyaConfig, openPin, sealPin, type TuyaClient } from "../tuya-client";
 
 const booking={id:"b1",guestName:"Sample Guest",source:"AIRBNB",contactInfo:"+63 917 123 4567",checkIn:new Date("2099-01-10"),checkOut:new Date("2099-01-12")};
-const start=new Date("2099-01-10T03:00:00Z"),end=new Date("2099-01-12T06:00:00Z");
-function base():TuyaStayAccess {return {bookingId:"b1",isStandalone:false,pendingName:null,pendingPinCipher:null,pendingStartAt:null,pendingEndAt:null,deviceId:"synthetic-lock",remoteName:"acs-test",remoteId:null,pinCipher:null,status:"QUEUED",startAt:null,endAt:null,earlyMinutes:null,lateMinutes:null,verifiedAt:null,lastError:null,createdAt:new Date(),updatedAt:new Date()};}
+const start=new Date("2099-01-10T05:30:00Z"),end=new Date("2099-01-12T03:30:00Z");
+function base():TuyaStayAccess {return {bookingId:"b1",isStandalone:false,approvedWarnings:[],pendingName:null,pendingPinCipher:null,pendingStartAt:null,pendingEndAt:null,deviceId:"synthetic-lock",remoteName:"acs-test",remoteId:null,pinCipher:null,status:"QUEUED",startAt:null,endAt:null,earlyMinutes:null,lateMinutes:null,verifiedAt:null,lastError:null,createdAt:new Date(),updatedAt:new Date()};}
 let row:TuyaStayAccess;
 function remote(phase=2){return {id:42,name:"acs-test",phase,effective_time:+start/1000,invalid_time:+end/1000};}
 beforeEach(()=>{
@@ -251,3 +251,15 @@ describe("standalone and edited door credentials",()=>{
   });
 });
 function readPin(cipher:string,id:string){return openPin(cipher,getTuyaConfig()!.pinKey,id);}
+
+describe("precise remote overlap approvals",()=>{
+  it("requires a manual acknowledgement and invalidates it when the remote validity changes",async()=>{
+    const p={id:91,name:"Previous guest",phase:2,effective_time:+start/1000-3600,invalid_time:+start/1000+1800};
+    const manual={bookingId:"b1",earlyMinutes:180,lateMinutes:null,approvedWarnings:[] as string[]};
+    const warnings=await guestRemoteWarnings([p],start,end,"42",60,"synthetic-lock",manual);
+    expect(warnings).toHaveLength(1);expect(warnings[0].message).toMatch(/30 min/);expect(warnings[0].approved).toBe(false);
+    const approved={...manual,approvedWarnings:[warnings[0].key]};expect(await guestRemoteConflict([p],start,end,"42",60,"synthetic-lock",approved)).toBe(false);
+    expect(await guestRemoteConflict([{...p,invalid_time:p.invalid_time+60}],start,end,"42",60,"synthetic-lock",approved)).toBe(true);
+    expect(await guestRemoteConflict([p],start,end,"42",60,"synthetic-lock",{...approved,earlyMinutes:null})).toBe(true);
+  });
+});

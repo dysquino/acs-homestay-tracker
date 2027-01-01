@@ -1,10 +1,11 @@
 "use server";
+import {createHash} from "node:crypto";
 import { prisma } from "@/lib/prisma";
 import { TuyaClient } from "@/lib/tuya-client";
-import { accessOverrideMinutes, validateBuffer, type AccessBuffers } from "@/lib/tuya-access-window";
+import { accessOverrideMinutes, formatAccessTime, validateBuffer, type AccessBuffers, type OverrideResult, type OverrideWarning } from "@/lib/tuya-access-window";
 import { ValidationError } from "@/lib/validation";
 import { requireSiteAccess } from "./access";
-import { acknowledgeManualRevocation, enqueueTuyaAccess, invalidateTuyaWindows, loadTuyaPlans, readTuyaAccess, requestTuyaSync, syncTuyaAccess, requireActiveAccessConfirmation, verifyManagedCodeForCopy, withTuyaLease } from "./tuya-lifecycle";
+import { acknowledgeManualRevocation, enqueueTuyaAccess, guestRemoteWarnings, invalidateTuyaWindows, loadTuyaPlans, readTuyaAccess, requestTuyaSync, syncTuyaAccess, requireActiveAccessConfirmation, verifyManagedCodeForCopy, withTuyaLease } from "./tuya-lifecycle";
 
 import { connectionSummary, decryptConnection, derivedKey, encryptConnection, getRuntimeTuyaConfig, productionConfigAllowed, readConnection, selectKeySource, validateTuyaCredentials, type TuyaCredentialInput } from "./tuya-config";
 
@@ -28,39 +29,60 @@ export async function prepareTuyaPasscode(bookingId: string) {
   return (await readTuyaAccess()).data.stays[bookingId] ?? null;
 }
 
-/** Overrides are evaluated against every reservation and date block, on the
- * server. Revert a rejected override instead of putting existing codes at risk. */
-export async function setTuyaAccessOverride(bookingId:string, earlyTime:string|null, lateTime:string|null, confirmed:boolean) {
+/** First evaluate without changing bookings or lock records. If an exact
+ * conflict exists, return it for a second, deliberate administrator approval.
+ * The token is bound to the fresh proposal: a changed window needs new consent. */
+export async function setTuyaAccessOverride(bookingId:string, earlyTime:string|null, lateTime:string|null, confirmed:boolean, warningToken?:string):Promise<OverrideResult> {
   await requireSiteAccess(); await requireConfigured();
   requireActiveAccessConfirmation(confirmed);
-  const changed=await withTuyaLease(async()=>{
-    // Resolve against live property times under the lease, never trust a
-    // browser-calculated offset or a stale property configuration.
-    const property=await prisma.homestaySettings.findUnique({where:{id:"default"},select:{checkInTime:true,checkOutTime:true}});
-    const earlyMinutes=accessOverrideMinutes(earlyTime,property?.checkInTime??"2:00 PM","early");
-    const lateMinutes=accessOverrideMinutes(lateTime,property?.checkOutTime??"11:00 AM","late");
-    const row=await prisma.tuyaStayAccess.findUniqueOrThrow({where:{bookingId}});
-    if (row.isStandalone || row.pendingName || ["REVOKED","REVOKING","EXPIRED"].includes(row.status)) throw new ValidationError("Access is no longer editable.");
-    if(row.earlyMinutes===earlyMinutes&&row.lateMinutes===lateMinutes)return false;
-    await invalidateTuyaWindows(prisma);
-    await prisma.tuyaStayAccess.update({where:{bookingId},data:{earlyMinutes,lateMinutes}});
-    try {
-      const plans=await loadTuyaPlans();
-      const plan=plans.get(bookingId);
-      if (!plan?.ok) throw new ValidationError(plan?.ok === false ? plan.reason : "Cannot verify access window.");
-      // Do not let an override make a neighbor unsafe.
-      const booking=await prisma.booking.findUniqueOrThrow({where:{id:bookingId},select:{checkIn:true,checkOut:true}});
-      const neighbors=await prisma.booking.findMany({where:{id:{not:bookingId},OR:[{checkOut:booking.checkIn},{checkIn:booking.checkOut}]},select:{id:true}});
-      if (neighbors.some(n=>!plans.get(n.id)?.ok)) throw new ValidationError("An adjacent booking needs review first.");
-    } catch(e){
-      await prisma.tuyaStayAccess.update({where:{bookingId},data:{earlyMinutes:row.earlyMinutes,lateMinutes:row.lateMinutes}});
-      throw e;
-    }
-    await invalidateTuyaWindows(prisma);
-    await prisma.tuyaAccessEvent.create({data:{bookingId,action:"OVERRIDE_SAVED"}});
-    return true;
-  });
-  if(changed)requestTuyaSync();
+  try {
+    const outcome=await withTuyaLease(async()=>{
+      const cfg=await getRuntimeTuyaConfig();if(!cfg)throw new ValidationError("Tuya is paused or not configured.");
+      const property=await prisma.homestaySettings.findUnique({where:{id:"default"},select:{checkInTime:true,checkOutTime:true}});
+      const earlyMinutes=accessOverrideMinutes(earlyTime,property?.checkInTime??"2:00 PM","early");
+      const lateMinutes=accessOverrideMinutes(lateTime,property?.checkOutTime??"11:00 AM","late");
+      const row=await prisma.tuyaStayAccess.findUniqueOrThrow({where:{bookingId}});
+      if(row.isStandalone||row.pendingName||["REVOKED","REVOKING","EXPIRED"].includes(row.status)||row.deviceId!==cfg.deviceId)throw new ValidationError("Access is no longer editable.");
+      const same=row.earlyMinutes===earlyMinutes&&row.lateMinutes===lateMinutes;
+      const proposed={bookingId,earlyMinutes,lateMinutes,approvedWarnings:same?row.approvedWarnings:[]};
+      const plans=await loadTuyaPlans(proposed);const plan=plans.get(bookingId);
+      if(!plan?.window)throw new ValidationError(plan&&!plan.ok?plan.reason:"Cannot verify the proposed access window.");
+      const window=plan.window;
+      // Last-minute credentials cannot start before now; preview the actual
+      // start used by reconciliation for an already issued active credential.
+      const start=window.start<new Date()&&row.startAt&&row.startAt<new Date()?row.startAt:window.start;
+      const planWarnings=plan.warnings??[];
+      const ids=[...new Set(planWarnings.flatMap(w=>w.bookingIds).filter(id=>!id.startsWith("ical:")&&!id.startsWith("blocked:")))];
+      const names=new Map((await prisma.booking.findMany({where:{id:{in:ids}},select:{id:true,guestName:true}})).map(b=>[b.id,b.guestName]));
+      const name=(id:string)=>names.get(id)??(id.startsWith("ical:")?"Unimported Airbnb stay":id.startsWith("blocked:")?"Blocked dates":"Another stay");
+      const allWarnings=new Map<string,OverrideWarning&{approved:boolean}>();
+      for(const w of planWarnings){
+        const first=name(w.bookingIds[0]),second=name(w.bookingIds[1]);
+        const times=`${first} expires ${formatAccessTime(w.firstEnd)}; ${second} starts ${formatAccessTime(w.secondStart)}.`;
+        const message=w.kind==="unverified"?`${times} One of these stays has no verified tracker code. Confirm the actual access window in Tuya.`:w.kind==="overlap"?`${times} The codes overlap by ${w.minutes} minutes. Both guests could access the unit.`:`${times} Only ${w.minutes} minutes remain for cleaning (usual gap: ${window.cleaningMinutes} minutes).`;
+        allWarnings.set(w.key,{key:w.key,message,approved:w.approved});
+      }
+      const client=new TuyaClient(cfg);
+      const remoteWarnings=await guestRemoteWarnings(await client.list(),start,window.end,row.remoteId,window.cleaningMinutes,cfg.deviceId,proposed,planWarnings.map(w=>w.key));
+      for(const w of remoteWarnings){const prior=allWarnings.get(w.key);if(!prior)allWarnings.set(w.key,w);else if(!w.approved&&!prior.approved)allWarnings.set(w.key,prior);}
+      const warnings=[...allWarnings.values()].filter(w=>!w.approved).map(({key,message})=>({key,message}));
+      // Only manual changes can be explicitly approved. Automatic defaults
+      // must never acquire a blanket overlap exception.
+      if(warnings.length&&earlyMinutes==null&&lateMinutes==null)throw new ValidationError("Automatic timing conflicts with another access window. Set a custom time to review the specific overlap.");
+      const token=createHash("sha256").update(JSON.stringify([bookingId,earlyMinutes,lateMinutes,row.earlyMinutes,row.lateMinutes,start.toISOString(),window.end.toISOString(),warnings.map(w=>w.key).sort()])).digest("hex");
+      if(warnings.length&&warningToken!==token)return {result:{status:"warning",warnings,token} as OverrideResult,changed:false};
+      if(same&&!warnings.length)return {result:{status:"saved"} as OverrideResult,changed:false};
+      const approved=[...new Set([...proposed.approvedWarnings,...warnings.map(w=>w.key)])];
+      const acceptedPlan=(await loadTuyaPlans({...proposed,approvedWarnings:approved})).get(bookingId);
+      if(!acceptedPlan?.ok)throw new ValidationError(acceptedPlan&&!acceptedPlan.ok?acceptedPlan.reason:"Cannot verify the approved window.");
+      // No booking or lock mutations happened before this point.
+      await invalidateTuyaWindows(prisma);
+      await prisma.tuyaStayAccess.update({where:{bookingId},data:{earlyMinutes,lateMinutes,approvedWarnings:approved}});
+      await prisma.tuyaAccessEvent.create({data:{bookingId,action:warnings.length?"OVERRIDE_WARNING_APPROVED":"OVERRIDE_SAVED",detail:warnings.length?`${warnings.length} exact access conflict(s) acknowledged`:undefined}});
+      return {result:{status:"saved"} as OverrideResult,changed:true};
+    });
+    if(outcome.changed)requestTuyaSync();return outcome.result;
+  }catch(error){return {status:"blocked",message:error instanceof ValidationError?error.message:"The access window could not be verified. Check the calendar and lock connection, then try again."};}
 }
 
 export async function setTuyaAccessDefaults(input:AccessBuffers,confirmed:boolean) {

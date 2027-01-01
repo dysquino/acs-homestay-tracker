@@ -848,6 +848,7 @@ model TuyaStayAccess {
   endAt           DateTime?
   earlyMinutes    Int?
   lateMinutes     Int?
+  approvedWarnings String[] @default([])
   verifiedAt      DateTime?
   lastError       String?
   createdAt       DateTime @default(now())
@@ -875,8 +876,8 @@ model TuyaAccessLease {
 
 model TuyaAccessSettings {
   id              String @id @default("default")
-  earlyMinutes    Int    @default(180)
-  lateMinutes     Int    @default(180)
+  earlyMinutes    Int    @default(30)
+  lateMinutes     Int    @default(30)
   cleaningMinutes Int    @default(60)
 }
 
