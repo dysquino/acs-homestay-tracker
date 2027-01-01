@@ -156,6 +156,7 @@ function BookingFields({
     {},
   );
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [activeLockAdminKey,setActiveLockAdminKey]=useState("");
 
   const set = <K extends keyof FormState>(key: K, value: FormState[K]) =>
     setForm((f) => ({ ...f, [key]: value }));
@@ -277,7 +278,7 @@ function BookingFields({
     setSubmitError(null);
     await submit.run(async () => {
       try {
-        if (booking) await updateBooking(booking.id, payload);
+        if (booking) await updateBooking(booking.id, payload, activeLockAdminKey);
         else await addBooking(payload);
         onClose();
       } catch {
@@ -385,6 +386,7 @@ function BookingFields({
           ) : null}
         </div>
 
+        {booking && datesChanged && booking.checkIn<=today() && booking.checkOut>=today() ? <Field label="Lock administrator key (if changing active Tuya access)" className="sm:col-span-2">{id=><Input id={id} value={activeLockAdminKey} onChange={e=>setActiveLockAdminKey(e.target.value)} type="password" autoComplete="off"/>}</Field>:null}
         <Field label="Number of guests" error={errors.guestsCount}>
           {(id) => (
             <Input

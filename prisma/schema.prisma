@@ -829,3 +829,48 @@ model AirbnbNotified {
   key       String   @id
   createdAt DateTime @default(now())
 }
+
+/// Deliberately not cascaded from Booking: failed revocations and audit records
+/// must survive booking deletion. PIN ciphertext is never sent to a client.
+model TuyaStayAccess {
+  bookingId       String   @id
+  deviceId        String
+  remoteName      String   @unique
+  remoteId        String?
+  pinCipher       String?
+  status          String   @default("QUEUED")
+  startAt         DateTime?
+  endAt           DateTime?
+  earlyMinutes    Int?
+  lateMinutes     Int?
+  verifiedAt      DateTime?
+  lastError       String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@index([status])
+}
+
+model TuyaAccessEvent {
+  id          String   @id @default(cuid())
+  bookingId   String
+  action      String
+  detail      String?
+  createdAt   DateTime @default(now())
+
+  @@index([bookingId, createdAt])
+}
+
+/// One durable lease serializes Tuya sync and booking lifecycle changes.
+model TuyaAccessLease {
+  id          String   @id
+  token       String
+  expiresAt   DateTime
+}
+
+model TuyaAccessSettings {
+  id              String @id @default("default")
+  earlyMinutes    Int    @default(180)
+  lateMinutes     Int    @default(180)
+  cleaningMinutes Int    @default(60)
+}

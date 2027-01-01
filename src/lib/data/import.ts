@@ -9,6 +9,7 @@ import { requireSiteAccess } from "./access";
 import { bookingToDb, cleaningToDb, dateToISO, isoToDate } from "./mappers";
 import { assertNoOverlap } from "./overlap";
 import { rangesOverlap } from "@/lib/dates";
+import { enqueueTuyaAccess, invalidateTuyaWindows, requestTuyaSync, withTuyaLease } from "./tuya-lifecycle";
 
 export type AirbnbImportPaymentStatus = Extract<PaymentStatus, "paid" | "pending">;
 
@@ -114,7 +115,7 @@ export async function importAirbnbBookings(
     throw new ValidationError("The same confirmation code appears twice in this import.");
   }
 
-  return prisma.$transaction(
+  const result = await withTuyaLease(() => prisma.$transaction(
     async (tx) => {
       const already = new Map(
         (
@@ -171,6 +172,8 @@ export async function importAirbnbBookings(
                 data: { suggestedPasscodeSuffix: c.item.passcodeSuffix },
               });
             }
+            if(linking) await enqueueTuyaAccess(tx,existing);
+            if(linking) await invalidateTuyaWindows(tx);
             updated++;
           } else {
             skipped++;
@@ -200,6 +203,8 @@ export async function importAirbnbBookings(
             confirmationCode: c.item.confirmationCode,
           })),
         });
+        for (const booking of bookings) await enqueueTuyaAccess(tx,booking);
+        await invalidateTuyaWindows(tx);
         const suffixes = new Map(toCreate.map((c) => [c.item.confirmationCode, c.item.passcodeSuffix]));
         const suggestions = bookings.flatMap((b) => {
           const suffix = b.confirmationCode ? suffixes.get(b.confirmationCode) : undefined;
@@ -224,7 +229,9 @@ export async function importAirbnbBookings(
       return { ...summary, importedAt: importedAt.toISOString(), importedBy: actor.trim() };
     },
     { timeout: 60_000, maxWait: 10_000 },
-  );
+  ));
+  requestTuyaSync();
+  return result;
 }
 
 /** The last completed CSV import, or null before the first one. */

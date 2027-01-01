@@ -14,6 +14,7 @@ import { loadBookings } from "./loaders";
 import { assertNoAirbnbClash } from "./airbnb-calendar";
 import { createBookingWithTurnover } from "./booking-create";
 import { assertNoOverlap, assertNotBlocked } from "./overlap";
+import { invalidateTuyaWindows, requestTuyaSync, revokeBeforeBookingDelete, tuyaInstalled, verifyLockAdmin, withTuyaLease } from "./tuya-lifecycle";
 
 export async function listBookings(): Promise<Booking[]> {
   await requireSiteAccess();
@@ -27,7 +28,8 @@ export async function createBooking(
   await requireSiteAccess();
   validateBooking(input);
   if (input.source === "direct") await assertNoAirbnbClash(input.checkIn, input.checkOut);
-  const booking = await prisma.$transaction((tx) => createBookingWithTurnover(tx, input));
+  const booking = await withTuyaLease(() => prisma.$transaction((tx) => createBookingWithTurnover(tx, input)));
+  requestTuyaSync();
   return bookingFromDb(booking);
 }
 
@@ -41,6 +43,7 @@ export async function createBooking(
 export async function updateBooking(
   id: string,
   patch: Partial<BookingInput>,
+  activeLockAdminKey?: string,
 ): Promise<void> {
   await requireSiteAccess();
   // The Airbnb check may read Airbnb's feed, so it runs before the transaction.
@@ -50,7 +53,7 @@ export async function updateBooking(
   if (after.source === "direct" && (datesMove || before.source !== "direct")) {
     await assertNoAirbnbClash(after.checkIn, after.checkOut);
   }
-  await prisma.$transaction(async (tx) => {
+  await withTuyaLease(() => prisma.$transaction(async (tx) => {
     const existing = await tx.booking.findUniqueOrThrow({ where: { id } });
     const current = bookingFromDb(existing);
     const next = { ...current, ...patch };
@@ -59,6 +62,11 @@ export async function updateBooking(
     // double bookings were blocked can still have its payment etc. updated.
     const moved = next.checkIn !== current.checkIn || next.checkOut !== current.checkOut;
     if (moved) {
+      if(tuyaInstalled()){
+        const managed=await tx.tuyaStayAccess.findUnique({where:{bookingId:id}});
+        const now=Date.now();
+        if(managed?.startAt&&managed?.endAt&&+managed.startAt<=now&&+managed.endAt>now&&!["REVOKED","EXPIRED"].includes(managed.status)) verifyLockAdmin(activeLockAdminKey??"");
+      }
       await assertNoOverlap(tx, isoToDate(next.checkIn), isoToDate(next.checkOut), id);
     }
     if (next.source === "direct" && (moved || current.source !== "direct")) {
@@ -66,6 +74,7 @@ export async function updateBooking(
     }
 
     await tx.booking.update({ where: { id }, data: bookingPatchToDb(patch) });
+    if (moved) await invalidateTuyaWindows(tx);
 
     if (patch.checkOut !== undefined && patch.checkOut !== current.checkOut) {
       const moved = await tx.cleaningSchedule.findMany({
@@ -78,7 +87,8 @@ export async function updateBooking(
       // A prepaid cleaning's expense is dated on the cleaning; move it too.
       await tx.expense.updateMany({ where: { cleaningId: { in: ids } }, data: { date } });
     }
-  });
+  }));
+  if (datesMove) requestTuyaSync();
 }
 
 /**
@@ -92,10 +102,12 @@ export async function updateBooking(
  */
 export async function deleteBooking(
   id: string,
-  { withCleanings = false }: { withCleanings?: boolean } = {},
+  { withCleanings = false, activeLockAdminKey }: { withCleanings?: boolean; activeLockAdminKey?: string } = {},
 ): Promise<void> {
   await requireSiteAccess();
-  await prisma.$transaction(async (tx) => {
+  await withTuyaLease(async()=>{
+    await revokeBeforeBookingDelete(id,activeLockAdminKey);
+    await prisma.$transaction(async (tx) => {
     if (withCleanings) {
       await tx.cleaningSchedule.deleteMany({ where: { bookingId: id } });
     }
@@ -113,5 +125,8 @@ export async function deleteBooking(
       data: { bookingId: null },
     });
     await tx.booking.delete({ where: { id } });
+    await invalidateTuyaWindows(tx);
+    });
   });
+  requestTuyaSync();
 }

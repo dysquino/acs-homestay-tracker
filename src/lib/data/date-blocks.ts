@@ -8,6 +8,7 @@ import { ValidationError } from "@/lib/validation";
 import { requireSiteAccess } from "./access";
 import { airbnbBlocks } from "./airbnb-calendar";
 import { dateBlockFromDb, dateToISO, isoToDate } from "./mappers";
+import { invalidateTuyaWindows, requestTuyaSync, withTuyaLease } from "./tuya-lifecycle";
 
 export type BlockResult = { ok: true; block: DateBlock } | { ok: false; error: string };
 
@@ -45,7 +46,7 @@ export async function createDateBlock(input: DateBlockInput): Promise<BlockResul
       );
     }
 
-    const row = await prisma.$transaction(async (tx) => {
+    const row = await withTuyaLease(() => prisma.$transaction(async (tx) => {
       const booking = await tx.booking.findFirst({
         where: { checkIn: { lt: end }, checkOut: { gt: start } },
         select: { guestName: true, checkIn: true, checkOut: true },
@@ -60,10 +61,12 @@ export async function createDateBlock(input: DateBlockInput): Promise<BlockResul
         select: { id: true },
       });
       if (other) throw new ValidationError("Some of these dates are already blocked.");
+      await invalidateTuyaWindows(tx);
       return tx.dateBlock.create({
         data: { startDate: start, endDate: end, reason: data.reason, createdBy: data.createdBy },
       });
-    });
+    }));
+    requestTuyaSync();
     return { ok: true, block: dateBlockFromDb(row) };
   } catch (e) {
     if (e instanceof ValidationError) return { ok: false, error: e.message };
@@ -74,5 +77,9 @@ export async function createDateBlock(input: DateBlockInput): Promise<BlockResul
 /** Reopens the dates. Deleting one that's already gone is fine. */
 export async function deleteDateBlock(id: string): Promise<void> {
   await requireSiteAccess();
-  await prisma.dateBlock.deleteMany({ where: { id: String(id) } });
+  await withTuyaLease(()=>prisma.$transaction(async tx=>{
+    await tx.dateBlock.deleteMany({ where: { id: String(id) } });
+    await invalidateTuyaWindows(tx);
+  }));
+  requestTuyaSync();
 }

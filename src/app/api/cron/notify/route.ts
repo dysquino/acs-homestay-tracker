@@ -11,6 +11,7 @@ import {
 } from "@/lib/notifications";
 import { prisma } from "@/lib/prisma";
 import { notifyOwners, pushConfigured } from "@/lib/push-server";
+import { syncTuyaAccess } from "@/lib/data/tuya-lifecycle";
 
 /**
  * Scheduled notifications, called by .github/workflows/notify.yml:
@@ -22,6 +23,7 @@ import { notifyOwners, pushConfigured } from "@/lib/push-server";
  */
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 function authorized(request: Request): boolean {
   const secret = process.env.CRON_SECRET;
@@ -33,9 +35,12 @@ function authorized(request: Request): boolean {
 
 export async function POST(request: Request) {
   if (!authorized(request)) return new Response("Not found", { status: 404 });
-  if (!pushConfigured()) return Response.json({ ok: false, reason: "VAPID keys not set" }, { status: 503 });
-
   const job = new URL(request.url).searchParams.get("job");
+  if (job === "tuya") {
+    try { return Response.json(await syncTuyaAccess()); }
+    catch { return Response.json({ok:false,reason:"Tuya sync unavailable; retry next scheduled run"},{status:503}); }
+  }
+  if (!pushConfigured()) return Response.json({ ok: false, reason: "VAPID keys not set" }, { status: 503 });
   if (job === "summary") return Response.json(await summaryJob());
   if (job === "airbnb") return Response.json(await airbnbJob());
   return Response.json({ ok: false, reason: "unknown job" }, { status: 400 });

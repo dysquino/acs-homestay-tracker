@@ -24,6 +24,7 @@ export function GuestMessageSettings({ initial }: { initial: StayPreparationData
   const [checkInTime, setCheckInTime] = useState(initial.checkInTime);
   const [checkOutTime, setCheckOutTime] = useState(initial.checkOutTime);
   const [hostSignature, setHostSignature] = useState(initial.hostSignature);
+  const [lockAdminKey,setLockAdminKey]=useState("");
   const [rows, setRows] = useState<Record<string, { name: string; body: string }>>(() =>
     Object.fromEntries(
       initial.templates.map((template) => [
@@ -54,7 +55,9 @@ export function GuestMessageSettings({ initial }: { initial: StayPreparationData
         checkInTime,
         checkOutTime,
         hostSignature,
+        lockAdminKey,
       });
+      setLockAdminKey("");
       setData((current) => ({
         ...current,
         wifiName: wifiName.trim(),
@@ -127,6 +130,7 @@ export function GuestMessageSettings({ initial }: { initial: StayPreparationData
     }
   }
 
+  const needsLockAdmin=(!!data.tuya?.enabled||Object.keys(data.tuya?.stays??{}).length>0) && (checkInTime.trim()!==data.checkInTime||checkOutTime.trim()!==data.checkOutTime);
   const detailsUnchanged =
     wifiName.trim() === data.wifiName &&
     wifiPassword.trim() === data.wifiPassword &&
@@ -195,11 +199,12 @@ export function GuestMessageSettings({ initial }: { initial: StayPreparationData
             )}
           </Field>
         </div>
+        {needsLockAdmin?<label className="mt-3 block space-y-1 text-xs font-medium text-slate-700">Lock administrator key (changing property times changes future access windows)<Input type="password" autoComplete="off" value={lockAdminKey} onChange={e=>setLockAdminKey(e.target.value)}/></label>:null}
         <div className="mt-4 flex justify-end">
           <Button
             variant="primary"
             loading={busy === "details"}
-            disabled={busy !== null || detailsUnchanged}
+            disabled={busy !== null || detailsUnchanged || (needsLockAdmin&&!lockAdminKey)}
             onClick={() => void saveDetails()}
           >
             {busy === "details" ? "Saving…" : "Save stay details"}

@@ -1,5 +1,6 @@
 import { formatDate } from "./format";
 import type { Booking } from "./types";
+import type { TuyaAccessData } from "./tuya-access-types";
 
 export const MESSAGE_VARIABLES = [
   "guest_name",
@@ -24,6 +25,7 @@ export type GuestMessageTemplate = {
 
 export type StayPreparationData = {
   doorPasscodes: Record<string, string>;
+  tuya?: TuyaAccessData;
   suggestedPasscodeSuffixes: Record<string, string>;
   wifiName: string;
   wifiPassword: string;
