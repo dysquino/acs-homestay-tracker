@@ -43,7 +43,15 @@ async function transition(row: TuyaStayAccess, status: string, data: Prisma.Tuya
   return next;
 }
 
-export async function enqueueTuyaAccess(tx: Prisma.TransactionClient, booking: { id: string; checkOut: Date }, manual = false) {
+/** Guest-readable, stable, unique label for recovery after a lost response.
+ * Only the guest name and an opaque booking suffix are sent to Tuya. */
+export function guestPasswordName(guestName: string, bookingId: string) {
+  const name = Array.from(guestName.replace(/[\p{Cc}\p{Cf}]/gu, " ").replace(/\s+/g, " ").trim() || "Guest").slice(0, 40).join("").trim();
+  const suffix = createHash("sha256").update(bookingId).digest("hex").slice(0,16);
+  return `${name}-${suffix}`;
+}
+
+export async function enqueueTuyaAccess(tx: Prisma.TransactionClient, booking: { id: string; checkOut: Date; guestName: string }, manual = false) {
   if (!tuyaInstalled()) return;
   const cfg=await getRuntimeTuyaConfig(false,tx);
   if(!cfg)return;
@@ -53,9 +61,7 @@ export async function enqueueTuyaAccess(tx: Prisma.TransactionClient, booking: {
   if (prep?.doorPasscode.trim()) return; // never auto-replace a previously saved manual credential
   const existing = await tx.tuyaStayAccess.findUnique({ where: { bookingId: booking.id } });
   if (existing) return;
-  // Unique opaque label allows recovery after a timeout without sending guest
-  // names, phone numbers, or confirmation codes to Tuya.
-  const remoteName = "acs-" + createHash("sha256").update(booking.id).digest("hex").slice(0,16);
+  const remoteName = guestPasswordName(booking.guestName, booking.id);
   await tx.tuyaStayAccess.create({ data: { bookingId: booking.id, deviceId, remoteName } });
   await tx.tuyaAccessEvent.create({ data: { bookingId: booking.id, action: "QUEUED" } });
 }
@@ -274,8 +280,8 @@ export async function syncTuyaAccess() {
   });
 }
 
-/** The only code material returned to the authenticated tracker is confirmed,
- * current, decrypted PINs. No ciphertext, device IDs or API secrets. */
+/** Authenticated admin data only. Verified PINs remain separate from nominated
+ * PINs so the latter never populate guest messages or mark prep complete. */
 export async function readTuyaAccess(): Promise<{ data: TuyaAccessData; passcodes: Record<string,string> }> {
   const summary=await connectionSummary();
   const data: TuyaAccessData = { ...summary, buffers:DEFAULT_ACCESS_BUFFERS, stays:{} };
@@ -285,9 +291,15 @@ export async function readTuyaAccess(): Promise<{ data: TuyaAccessData; passcode
   if (settings) data.buffers = { earlyMinutes:settings.earlyMinutes, lateMinutes:settings.lateMinutes, cleaningMinutes:settings.cleaningMinutes };
   const cfg = await getRuntimeTuyaConfig();
   for (const r of rows) {
-    data.stays[r.bookingId] = { status:r.status, startAt:r.startAt?.toISOString()??null,endAt:r.endAt?.toISOString()??null,verifiedAt:r.verifiedAt?.toISOString()??null,earlyMinutes:r.earlyMinutes,lateMinutes:r.lateMinutes,reason:r.lastError };
-    if (cfg && r.deviceId===cfg.deviceId && r.status==="CONFIRMED" && r.pinCipher && r.endAt && r.endAt > new Date() && r.verifiedAt) {
-      try { passcodes[r.bookingId]=openPin(r.pinCipher,cfg.pinKey,r.bookingId)+"#"; }
+    data.stays[r.bookingId] = { status:r.status, startAt:r.startAt?.toISOString()??null,endAt:r.endAt?.toISOString()??null,verifiedAt:r.verifiedAt?.toISOString()??null,earlyMinutes:r.earlyMinutes,lateMinutes:r.lateMinutes,reason:r.lastError, passwordName:r.remoteName, nominatedPasscode:null };
+    const verified = r.status === "CONFIRMED" && !!r.verifiedAt;
+    const nominated = r.status === "SYNCING" && !!r.remoteId;
+    if (cfg && r.deviceId===cfg.deviceId && r.pinCipher && r.endAt && r.endAt > new Date() && (verified || nominated)) {
+      try {
+        const code = openPin(r.pinCipher,cfg.pinKey,r.bookingId)+"#";
+        if (verified) passcodes[r.bookingId] = code;
+        else data.stays[r.bookingId].nominatedPasscode = code;
+      }
       catch { data.stays[r.bookingId].status="REVIEW"; data.stays[r.bookingId].reason="Cannot decrypt this managed code."; }
     }
   }

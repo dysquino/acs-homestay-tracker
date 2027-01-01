@@ -7,6 +7,8 @@ export type TuyaAccessView = {
   earlyMinutes: number | null;
   lateMinutes: number | null;
   reason: string | null;
+  passwordName: string;
+  nominatedPasscode: string | null;
 };
 export type TuyaAccessData = {
   configured: boolean;
