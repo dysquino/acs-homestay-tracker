@@ -131,7 +131,7 @@ describe("Tuya booking lifecycle (mock lock; no network)",()=>{
   });
   it("requires separate owner confirmation before revoking a currently active credential",async()=>{
     row={...row,status:"CONFIRMED",remoteId:"42",startAt:new Date(Date.now()-60_000),endAt:new Date(Date.now()+60_000)};
-    await expect(revokeBeforeBookingDelete("b1")).rejects.toThrow(/administrator confirmation/);
+    await expect(revokeBeforeBookingDelete("b1")).rejects.toThrow(/Confirm the change/);
     expect(mocks.remote.revoke).not.toHaveBeenCalled();
   });
   it("will not perform a mutation while the worker owns the lease",async()=>{

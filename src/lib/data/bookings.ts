@@ -14,7 +14,7 @@ import { loadBookings } from "./loaders";
 import { assertNoAirbnbClash } from "./airbnb-calendar";
 import { createBookingWithTurnover } from "./booking-create";
 import { assertNoOverlap, assertNotBlocked } from "./overlap";
-import { invalidateTuyaWindows, requestTuyaSync, revokeBeforeBookingDelete, tuyaInstalled, verifyLockAdmin, withTuyaLease } from "./tuya-lifecycle";
+import { invalidateTuyaWindows, requestTuyaSync, revokeBeforeBookingDelete, tuyaInstalled, requireActiveAccessConfirmation, withTuyaLease } from "./tuya-lifecycle";
 
 export async function listBookings(): Promise<Booking[]> {
   await requireSiteAccess();
@@ -43,7 +43,7 @@ export async function createBooking(
 export async function updateBooking(
   id: string,
   patch: Partial<BookingInput>,
-  activeLockAdminKey?: string,
+  activeLockConfirmed?: boolean,
 ): Promise<void> {
   await requireSiteAccess();
   // The Airbnb check may read Airbnb's feed, so it runs before the transaction.
@@ -65,7 +65,7 @@ export async function updateBooking(
       if(tuyaInstalled()){
         const managed=await tx.tuyaStayAccess.findUnique({where:{bookingId:id}});
         const now=Date.now();
-        if(managed?.startAt&&managed?.endAt&&+managed.startAt<=now&&+managed.endAt>now&&!["REVOKED","EXPIRED"].includes(managed.status)) verifyLockAdmin(activeLockAdminKey??"");
+        if(managed?.startAt&&managed?.endAt&&+managed.startAt<=now&&+managed.endAt>now&&!["REVOKED","EXPIRED"].includes(managed.status)) requireActiveAccessConfirmation(activeLockConfirmed===true);
       }
       await assertNoOverlap(tx, isoToDate(next.checkIn), isoToDate(next.checkOut), id);
     }
@@ -102,11 +102,11 @@ export async function updateBooking(
  */
 export async function deleteBooking(
   id: string,
-  { withCleanings = false, activeLockAdminKey }: { withCleanings?: boolean; activeLockAdminKey?: string } = {},
+  { withCleanings = false, activeLockConfirmed }: { withCleanings?: boolean; activeLockConfirmed?: boolean } = {},
 ): Promise<void> {
   await requireSiteAccess();
   await withTuyaLease(async()=>{
-    await revokeBeforeBookingDelete(id,activeLockAdminKey);
+    await revokeBeforeBookingDelete(id,activeLockConfirmed);
     await prisma.$transaction(async (tx) => {
     if (withCleanings) {
       await tx.cleaningSchedule.deleteMany({ where: { bookingId: id } });

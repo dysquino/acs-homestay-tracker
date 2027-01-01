@@ -7,7 +7,7 @@ import type {
 } from "@/lib/stay-preparation";
 
 import { requireSiteAccess } from "./access";
-import { readTuyaAccess, tuyaInstalled, verifyLockAdmin, withTuyaLease, invalidateTuyaWindows, requestTuyaSync } from "./tuya-lifecycle";
+import { readTuyaAccess, tuyaInstalled, requireActiveAccessConfirmation, withTuyaLease, invalidateTuyaWindows, requestTuyaSync } from "./tuya-lifecycle";
 import { parsePropertyTime } from "@/lib/tuya-access-window";
 
 const SETTINGS_ID = "default";
@@ -270,7 +270,7 @@ export async function saveStayMessageSettings(input: {
   checkInTime: string;
   checkOutTime: string;
   hostSignature: string;
-  lockAdminKey?: string;
+  lockChangeConfirmed?: boolean;
 }): Promise<void> {
   await requireSiteAccess();
   validateText(input.wifiName, "Wi-Fi name", MAX_SHORT_TEXT);
@@ -282,7 +282,10 @@ export async function saveStayMessageSettings(input: {
   await withTuyaLease(()=>prisma.$transaction(async tx=>{
   if(tuyaInstalled()){
     const current=await tx.homestaySettings.findUnique({where:{id:SETTINGS_ID}});
-    if(input.checkInTime.trim()!==(current?.checkInTime??"2:00 PM")||input.checkOutTime.trim()!==(current?.checkOutTime??"11:00 AM")) verifyLockAdmin(input.lockAdminKey??"");
+    if(input.checkInTime.trim()!==(current?.checkInTime??"2:00 PM")||input.checkOutTime.trim()!==(current?.checkOutTime??"11:00 AM")) {
+      const active=await tx.tuyaStayAccess.count({where:{status:{notIn:["REVOKED","EXPIRED"]}}});
+      if(active)requireActiveAccessConfirmation(input.lockChangeConfirmed===true);
+    }
   }
   await tx.homestaySettings.upsert({
     where: { id: SETTINGS_ID },

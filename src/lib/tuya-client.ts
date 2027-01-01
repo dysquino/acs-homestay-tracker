@@ -8,7 +8,7 @@ export const tuyaEnabled = () => process.env.TUYA_LOCK_ENABLED === "true";
 export function getTuyaConfig(allowDisabled = false): TuyaConfig | null {
   if (!allowDisabled && !tuyaEnabled()) return null;
   const { TUYA_CLIENT_ID: clientId, TUYA_CLIENT_SECRET: secret, TUYA_DEVICE_ID: deviceId, TUYA_PIN_KEY: encoded } = process.env;
-  if (!process.env.TUYA_ADMIN_KEY || process.env.TUYA_ADMIN_KEY.length < 24 || !process.env.CRON_SECRET || !process.env.SITE_PASSWORD || !clientId || !secret || Buffer.byteLength(secret) !== 32 || !deviceId || !/^[a-zA-Z0-9_-]+$/.test(deviceId) || !encoded) return null;
+  if (!process.env.CRON_SECRET || !process.env.SITE_PASSWORD || !clientId || !secret || Buffer.byteLength(secret) !== 32 || !deviceId || !/^[a-zA-Z0-9_-]+$/.test(deviceId) || !encoded) return null;
   const pinKey = Buffer.from(encoded, "base64");
   if (pinKey.length !== 32) return null;
   return { clientId, secret, deviceId, pinKey };
