@@ -11,6 +11,13 @@ export type TuyaAccessView = {
 export type TuyaAccessData = {
   configured: boolean;
   credentialsReady: boolean;
+  setupAvailable: boolean;
+  hasSavedConnection: boolean;
+  testedAt: string | null;
+  deviceLabel: string | null;
+  emergencyDisabled: boolean;
+  schedulerReady: boolean;
+  credentialError: boolean;
   enabled: boolean;
   buffers: AccessBuffers;
   stays: Record<string, TuyaAccessView>;

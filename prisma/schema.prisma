@@ -874,3 +874,14 @@ model TuyaAccessSettings {
   lateMinutes     Int    @default(180)
   cleaningMinutes Int    @default(60)
 }
+
+/// One encrypted Tuya cloud connection; only accessed by the server. The key
+/// source records which existing deployment secret is used for decryption.
+model TuyaLockConnection {
+  id                String   @id @default("default")
+  credentialCipher  String
+  keySource         String
+  enabled           Boolean  @default(false)
+  testedAt          DateTime?
+  updatedAt         DateTime @updatedAt
+}

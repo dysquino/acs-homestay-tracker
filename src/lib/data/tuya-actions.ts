@@ -1,18 +1,20 @@
 "use server";
 import { prisma } from "@/lib/prisma";
-import { getTuyaConfig, TuyaClient } from "@/lib/tuya-client";
+import { TuyaClient } from "@/lib/tuya-client";
 import { validateBuffer, type AccessBuffers } from "@/lib/tuya-access-window";
 import { ValidationError } from "@/lib/validation";
 import { requireSiteAccess } from "./access";
-import { acknowledgeManualRevocation, enqueueTuyaAccess, invalidateTuyaWindows, loadTuyaPlans, readTuyaAccess, requestTuyaSync, syncTuyaAccess, verifyLockAdmin, verifyManagedCodeForCopy, withTuyaLease } from "./tuya-lifecycle";
+import { acknowledgeManualRevocation, enqueueTuyaAccess, invalidateTuyaWindows, loadTuyaPlans, readTuyaAccess, requestTuyaSync, syncTuyaAccess, requireActiveAccessConfirmation, verifyManagedCodeForCopy, withTuyaLease } from "./tuya-lifecycle";
 
-function requireConfigured() {
-  if (!getTuyaConfig()) throw new ValidationError("Tuya is not configured.");
+import { connectionSummary, decryptConnection, derivedKey, encryptConnection, getRuntimeTuyaConfig, productionConfigAllowed, readConnection, selectKeySource, validateTuyaCredentials, type TuyaCredentialInput } from "./tuya-config";
+
+async function requireConfigured() {
+  if (!await getRuntimeTuyaConfig()) throw new ValidationError("Tuya is not configured.");
 }
 
 /** Manual adoption of an existing future booking is explicit and admin-gated. */
-export async function prepareTuyaPasscode(bookingId: string, adminKey: string) {
-  await requireSiteAccess(); requireConfigured(); verifyLockAdmin(adminKey);
+export async function prepareTuyaPasscode(bookingId: string) {
+  await requireSiteAccess(); await requireConfigured();
   await withTuyaLease(async () => {
     await prisma.$transaction(async tx => {
       const booking = await tx.booking.findUniqueOrThrow({where:{id:bookingId},select:{id:true,checkOut:true}});
@@ -28,8 +30,9 @@ export async function prepareTuyaPasscode(bookingId: string, adminKey: string) {
 
 /** Overrides are evaluated against every reservation and date block, on the
  * server. Revert a rejected override instead of putting existing codes at risk. */
-export async function setTuyaAccessOverride(bookingId:string, earlyMinutes:number|null, lateMinutes:number|null, adminKey:string) {
-  await requireSiteAccess(); requireConfigured(); verifyLockAdmin(adminKey);
+export async function setTuyaAccessOverride(bookingId:string, earlyMinutes:number|null, lateMinutes:number|null, confirmed:boolean) {
+  await requireSiteAccess(); await requireConfigured();
+  requireActiveAccessConfirmation(confirmed);
   if (earlyMinutes!==null) validateBuffer(earlyMinutes);
   if (lateMinutes!==null) validateBuffer(lateMinutes);
   await withTuyaLease(async()=>{
@@ -55,8 +58,9 @@ export async function setTuyaAccessOverride(bookingId:string, earlyMinutes:numbe
   requestTuyaSync();
 }
 
-export async function setTuyaAccessDefaults(input:AccessBuffers,adminKey:string) {
-  await requireSiteAccess(); requireConfigured(); verifyLockAdmin(adminKey);
+export async function setTuyaAccessDefaults(input:AccessBuffers,confirmed:boolean) {
+  await requireSiteAccess(); await requireConfigured();
+  requireActiveAccessConfirmation(confirmed);
   const values={ earlyMinutes:validateBuffer(input.earlyMinutes),lateMinutes:validateBuffer(input.lateMinutes),cleaningMinutes:validateBuffer(input.cleaningMinutes,240) };
   // Keep a positive cleaning interval.
   if(values.cleaningMinutes<30) throw new ValidationError("Allow at least 30 minutes for turnover.");
@@ -78,8 +82,8 @@ export async function setTuyaAccessDefaults(input:AccessBuffers,adminKey:string)
   requestTuyaSync();
 }
 
-export async function refreshTuyaAccess(adminKey:string) {
-  await requireSiteAccess(); requireConfigured(); verifyLockAdmin(adminKey);
+export async function refreshTuyaAccess() {
+  await requireSiteAccess(); await requireConfigured();
   return syncTuyaAccess();
 }
 
@@ -88,16 +92,67 @@ export async function verifyTuyaCodeForMessage(bookingId:string) {
   return verifyManagedCodeForCopy(bookingId);
 }
 
-/** Read-only probe is intentionally available with the write switch off. */
-export async function testTuyaConnection(adminKey:string) {
-  await requireSiteAccess(); verifyLockAdmin(adminKey);
-  const config=getTuyaConfig(true);
-  if(!config)throw new ValidationError("Tuya credentials are incomplete.");
-  const passwords=await new TuyaClient(config).list();
-  return {ok:true,count:passwords.length};
+/** Save encrypted credentials only in production. The write switch defaults
+ * OFF and cannot be enabled by submitting this form. No request to Tuya here. */
+export async function saveTuyaConnection(input:TuyaCredentialInput){
+  await requireSiteAccess();
+  if(!productionConfigAllowed())throw new ValidationError("Secure configuration is available only on production.");
+  const credentials=validateTuyaCredentials(input);
+  await withTuyaLease(async()=>{
+    const previous=await readConnection();
+    if(previous?.enabled)throw new ValidationError("Pause automated lock access before changing credentials.");
+    const active=await prisma.tuyaStayAccess.count({where:{status:{notIn:["REVOKED","EXPIRED"]}}});
+    // A different lock or storage key cannot be adopted while a managed code
+    // may exist. Otherwise deletion and decryption could silently target the wrong lock.
+    if(active){
+      if(!previous)throw new ValidationError("Resolve existing environment-managed codes before migrating credentials.");
+      const old=decryptConnection(previous.credentialCipher,previous.keySource);
+      if(old.deviceId!==credentials.deviceId)throw new ValidationError("Resolve managed codes on the existing lock before changing the device.");
+    }
+    const keySource=previous?.keySource as ReturnType<typeof selectKeySource> ?? selectKeySource();
+    if(!keySource||!derivedKey(keySource,"connection"))throw new ValidationError("No strong deployment secret is available for secure storage.");
+    const credentialCipher=encryptConnection(credentials,keySource);
+    await prisma.tuyaLockConnection.upsert({where:{id:"default"},create:{id:"default",credentialCipher,keySource,enabled:false},update:{credentialCipher,keySource,enabled:false,testedAt:null}});
+  });
+  return connectionSummary();
 }
-export async function confirmTuyaManualRevocation(bookingId:string,adminKey:string,confirmed:boolean) {
+
+/** Read-only probe is intentionally available with the write switch off. No
+ * credentials or guest password data are returned to the client. */
+export async function testTuyaConnection() {
+  await requireSiteAccess();
+  return withTuyaLease(async()=>{
+    const config=await getRuntimeTuyaConfig(true);
+    if(!config)throw new ValidationError("Tuya credentials are incomplete.");
+    const passwords=await new TuyaClient(config).list();
+    const row=await readConnection();
+    if(row)await prisma.tuyaLockConnection.update({where:{id:"default"},data:{testedAt:new Date()}});
+    return {ok:true,count:passwords.length,connection:await connectionSummary()};
+  });
+}
+
+/** Enabling acoustic/physical access is a distinct explicit owner action.
+ * Saved credentials and a list-only test alone never enable writes. */
+export async function setTuyaConnectionEnabled(enabled:boolean,confirmed:boolean) {
+  await requireSiteAccess();
+  if(!productionConfigAllowed()||confirmed!==true||typeof enabled!=="boolean")throw new ValidationError("Explicit confirmation is required.");
+  await withTuyaLease(async()=>{
+    const row=await readConnection();
+    if(!row)throw new ValidationError("Save credentials first.");
+    if(enabled){
+      if(process.env.TUYA_LOCK_ENABLED==="false")throw new ValidationError("Deployment emergency lock pause is on.");
+      if(!process.env.CRON_SECRET)throw new ValidationError("Scheduled lock reconciliation is not configured.");
+      if(!row.testedAt||Date.now()-+row.testedAt>24*60*60_000||!await getRuntimeTuyaConfig(true))throw new ValidationError("Run a successful connection test first.");
+    }
+    await prisma.tuyaLockConnection.update({where:{id:"default"},data:{enabled}});
+  });
+  // No existing booking backfill. Only previously managed rows may be reconciled.
+  if(enabled)requestTuyaSync();
+  return connectionSummary();
+}
+
+export async function confirmTuyaManualRevocation(bookingId:string,confirmed:boolean) {
   await requireSiteAccess();
   if(confirmed!==true)throw new ValidationError("Confirm removal in the lock app first.");
-  await acknowledgeManualRevocation(bookingId,adminKey);
+  await acknowledgeManualRevocation(bookingId);
 }

@@ -140,10 +140,10 @@ type StoreValue = Data & {
   updateBooking: (
     id: string,
     patch: Partial<BookingInput>,
-    activeLockAdminKey?: string,
+    activeLockConfirmed?: boolean,
   ) => Promise<void>;
   /** `withCleanings` also deletes cleanings a plain delete would keep. */
-  deleteBooking: (id: string, options?: { withCleanings?: boolean; activeLockAdminKey?: string }) => Promise<void>;
+  deleteBooking: (id: string, options?: { withCleanings?: boolean; activeLockConfirmed?: boolean }) => Promise<void>;
   importBookings: (items: ImportInstruction[]) => Promise<ImportResult>;
   addExpense: (
     input: ExpenseInput,
@@ -348,15 +348,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   );
 
   const updateBooking = useCallback(
-    async (id: string, patch: Partial<BookingInput>, activeLockAdminKey?: string) => {
-      await updateBookingAction(id, patch, activeLockAdminKey);
+    async (id: string, patch: Partial<BookingInput>, activeLockConfirmed?: boolean) => {
+      await updateBookingAction(id, patch, activeLockConfirmed);
       await refresh();
     },
     [refresh],
   );
 
   const deleteBooking = useCallback(
-    async (id: string, options?: { withCleanings?: boolean; activeLockAdminKey?: string }) => {
+    async (id: string, options?: { withCleanings?: boolean; activeLockConfirmed?: boolean }) => {
       await deleteBookingAction(id, options);
       await refresh();
     },

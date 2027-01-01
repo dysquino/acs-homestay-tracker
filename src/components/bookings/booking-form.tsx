@@ -156,7 +156,7 @@ function BookingFields({
     {},
   );
   const [submitError, setSubmitError] = useState<string | null>(null);
-  const [activeLockAdminKey,setActiveLockAdminKey]=useState("");
+  const [activeLockConfirmed,setActiveLockConfirmed]=useState(false);
 
   const set = <K extends keyof FormState>(key: K, value: FormState[K]) =>
     setForm((f) => ({ ...f, [key]: value }));
@@ -278,7 +278,7 @@ function BookingFields({
     setSubmitError(null);
     await submit.run(async () => {
       try {
-        if (booking) await updateBooking(booking.id, payload, activeLockAdminKey);
+        if (booking) await updateBooking(booking.id, payload, activeLockConfirmed);
         else await addBooking(payload);
         onClose();
       } catch {
@@ -386,7 +386,7 @@ function BookingFields({
           ) : null}
         </div>
 
-        {booking && datesChanged && booking.checkIn<=today() && booking.checkOut>=today() ? <Field label="Lock administrator key (if changing active Tuya access)" className="sm:col-span-2">{id=><Input id={id} value={activeLockAdminKey} onChange={e=>setActiveLockAdminKey(e.target.value)} type="password" autoComplete="off"/>}</Field>:null}
+        {booking && datesChanged && booking.checkIn<=today() && booking.checkOut>=today() ? <label className="sm:col-span-2 text-xs text-amber-800"><input type="checkbox" checked={activeLockConfirmed} onChange={e=>setActiveLockConfirmed(e.target.checked)} className="mr-2"/> I confirm this change to the current guest’s access dates.</label>:null}
         <Field label="Number of guests" error={errors.guestsCount}>
           {(id) => (
             <Input

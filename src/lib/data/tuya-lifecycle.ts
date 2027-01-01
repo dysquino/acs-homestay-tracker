@@ -1,26 +1,24 @@
 import "server-only";
-import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { after } from "next/server";
 import type { Prisma, TuyaStayAccess } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { homestayToday } from "@/lib/booking-link";
-import { getTuyaConfig, generatePin, openPin, sealPin, TuyaClient, TuyaNotSent, TuyaRejected, tuyaEnabled, type RemotePassword, type TuyaConfig } from "@/lib/tuya-client";
+import { generatePin, openPin, sealPin, TuyaClient, TuyaNotSent, TuyaRejected, tuyaEnabled, type RemotePassword, type TuyaConfig } from "@/lib/tuya-client";
 import { DEFAULT_ACCESS_BUFFERS, planAccessWindows, type AccessPlan, type StayWindowInput } from "@/lib/tuya-access-window";
 import type { TuyaAccessData } from "@/lib/tuya-access-types";
 import { ValidationError } from "@/lib/validation";
 import { dateToISO } from "./mappers";
 import { airbnbBlocks } from "./airbnb-calendar";
+import { connectionSummary, getRuntimeTuyaConfig, productionConfigAllowed, selectKeySource } from "./tuya-config";
 
 const LEASE = "single-lock";
 const STOPPED = ["REVOKED", "EXPIRED"];
 const HOUR = 3_600_000;
 const LEASE_MS = 5 * 60_000;
-export const tuyaInstalled = () => process.env.TUYA_LOCK_INSTALLED === "true" || tuyaEnabled();
-export function verifyLockAdmin(key: string) {
-  const expected = process.env.TUYA_ADMIN_KEY;
-  if (!expected || expected.length < 24 || typeof key !== "string" || key.length > 200) throw new ValidationError("Lock administrator confirmation required.");
-  const a = Buffer.from(key), b = Buffer.from(expected);
-  if (a.length !== b.length || !timingSafeEqual(a,b)) throw new ValidationError("Lock administrator confirmation is incorrect.");
+export const tuyaInstalled = () => (productionConfigAllowed() && !!selectKeySource()) || process.env.TUYA_LOCK_INSTALLED === "true" || tuyaEnabled();
+export function requireActiveAccessConfirmation(confirmed:boolean) {
+  if(confirmed!==true)throw new ValidationError("Confirm the change to the active guest's door access first.");
 }
 
 /** No booking/date changes may race a Tuya mutation. The durable lease is
@@ -46,8 +44,10 @@ async function transition(row: TuyaStayAccess, status: string, data: Prisma.Tuya
 }
 
 export async function enqueueTuyaAccess(tx: Prisma.TransactionClient, booking: { id: string; checkOut: Date }, manual = false) {
-  if (!tuyaEnabled()) return;
-  const deviceId = process.env.TUYA_DEVICE_ID;
+  if (!tuyaInstalled()) return;
+  const cfg=await getRuntimeTuyaConfig(false,tx);
+  if(!cfg)return;
+  const deviceId=cfg.deviceId;
   if (!deviceId || (!manual && dateToISO(booking.checkOut) <= homestayToday())) return;
   const prep = await tx.stayPreparation.findUnique({ where: { bookingId: booking.id }, select: { doorPasscode: true } });
   if (prep?.doorPasscode.trim()) return; // never auto-replace a previously saved manual credential
@@ -66,7 +66,7 @@ export async function invalidateTuyaWindows(tx: Prisma.TransactionClient) {
   await tx.tuyaStayAccess.updateMany({ where: { status: "CONFIRMED", endAt: { gt: new Date() } }, data: { status: "CHECK_REQUIRED" } });
 }
 export function requestTuyaSync() {
-  if (!tuyaEnabled()) return;
+  if (!tuyaInstalled()) return;
   // Commit booking first. A durable queue survives failed background work.
   after(async () => { try { await syncTuyaAccess(); } catch { /* retry via cron; never leak payloads */ } });
 }
@@ -136,17 +136,17 @@ async function revokeLocked(row: TuyaStayAccess, client: TuyaClient) {
   return false;
 }
 
-export async function revokeBeforeBookingDelete(bookingId: string, activeAdminKey?: string) {
+export async function revokeBeforeBookingDelete(bookingId: string, activeConfirmed?: boolean) {
   const row = await prisma.tuyaStayAccess.findUnique({ where: { bookingId } });
   if (!row || STOPPED.includes(row.status)) return;
   const now = Date.now();
   const booking = await prisma.booking.findUnique({where:{id:bookingId},select:{checkIn:true,checkOut:true}});
   const today=homestayToday();
-  if ((row.startAt && row.endAt && +row.startAt <= now && +row.endAt > now) || (booking && dateToISO(booking.checkIn)<=today && dateToISO(booking.checkOut)>=today)) verifyLockAdmin(activeAdminKey ?? "");
+  if ((row.startAt && row.endAt && +row.startAt <= now && +row.endAt > now) || (booking && dateToISO(booking.checkIn)<=today && dateToISO(booking.checkOut)>=today)) requireActiveAccessConfirmation(activeConfirmed===true);
   if (!row.remoteId && !row.pinCipher && row.status === "QUEUED") {
     await transition(row, "REVOKED"); return;
   }
-  const cfg = getTuyaConfig();
+  const cfg = await getRuntimeTuyaConfig();
   if (!cfg || cfg.deviceId !== row.deviceId) throw new ValidationError("Tuya must be configured to verify revocation; booking was not deleted.");
   try {
     if (await revokeLocked(row, new TuyaClient(cfg))) return;
@@ -241,9 +241,12 @@ async function syncOne(row: TuyaStayAccess, plan: AccessPlan | undefined, cfg: T
 }
 
 export async function syncTuyaAccess() {
-  const cfg = getTuyaConfig();
-  if (!cfg) return { ok: true, skipped: "Tuya not enabled or configured" };
+  // Re-read the enable switch under the same lease as credential changes;
+  // a worker that began before Pause must never issue a code after Pause.
+  if(!tuyaInstalled())return {ok:true,skipped:"Tuya not enabled or configured"};
   return withTuyaLease(async () => {
+    const cfg = await getRuntimeTuyaConfig();
+    if (!cfg || !process.env.CRON_SECRET) return { ok: true, skipped: "Tuya not enabled or configured" };
     const deadline = Date.now()+40_000;
     const client = new TuyaClient(cfg), plans = await loadTuyaPlans();
     const rows = await prisma.tuyaStayAccess.findMany({ where: { status: { notIn: STOPPED } } });
@@ -274,12 +277,13 @@ export async function syncTuyaAccess() {
 /** The only code material returned to the authenticated tracker is confirmed,
  * current, decrypted PINs. No ciphertext, device IDs or API secrets. */
 export async function readTuyaAccess(): Promise<{ data: TuyaAccessData; passcodes: Record<string,string> }> {
-  const data: TuyaAccessData = { enabled:tuyaEnabled(), configured:!!getTuyaConfig(), credentialsReady:!!getTuyaConfig(true), buffers:DEFAULT_ACCESS_BUFFERS, stays:{} };
+  const summary=await connectionSummary();
+  const data: TuyaAccessData = { ...summary, buffers:DEFAULT_ACCESS_BUFFERS, stays:{} };
   const passcodes: Record<string,string> = {};
   if (!tuyaInstalled()) return {data,passcodes};
   const [rows, settings] = await Promise.all([prisma.tuyaStayAccess.findMany(), prisma.tuyaAccessSettings.findUnique({where:{id:"default"}})]);
   if (settings) data.buffers = { earlyMinutes:settings.earlyMinutes, lateMinutes:settings.lateMinutes, cleaningMinutes:settings.cleaningMinutes };
-  const cfg = getTuyaConfig();
+  const cfg = await getRuntimeTuyaConfig();
   for (const r of rows) {
     data.stays[r.bookingId] = { status:r.status, startAt:r.startAt?.toISOString()??null,endAt:r.endAt?.toISOString()??null,verifiedAt:r.verifiedAt?.toISOString()??null,earlyMinutes:r.earlyMinutes,lateMinutes:r.lateMinutes,reason:r.lastError };
     if (cfg && r.deviceId===cfg.deviceId && r.status==="CONFIRMED" && r.pinCipher && r.endAt && r.endAt > new Date() && r.verifiedAt) {
@@ -291,9 +295,9 @@ export async function readTuyaAccess(): Promise<{ data: TuyaAccessData; passcode
 }
 
 export async function verifyManagedCodeForCopy(bookingId:string): Promise<boolean> {
-  const cfg=getTuyaConfig();
-  if(!cfg) return false;
   return withTuyaLease(async()=>{
+    const cfg=await getRuntimeTuyaConfig();
+    if(!cfg) return false;
     const row=await prisma.tuyaStayAccess.findUnique({where:{bookingId}});
     if(!row||row.status!=="CONFIRMED"||!row.remoteId||row.deviceId!==cfg.deviceId||!row.startAt||!row.endAt||row.endAt<=new Date()) return false;
     try {
@@ -312,9 +316,8 @@ export async function verifyManagedCodeForCopy(bookingId:string): Promise<boolea
   });
 }
 
-export async function acknowledgeManualRevocation(bookingId:string, adminKey:string) {
-  verifyLockAdmin(adminKey);
-  const cfg=getTuyaConfig();
+export async function acknowledgeManualRevocation(bookingId:string) {
+  const cfg=await getRuntimeTuyaConfig();
   if(!cfg)throw new ValidationError("Tuya is not configured.");
   await withTuyaLease(async()=>{
     const row=await prisma.tuyaStayAccess.findUniqueOrThrow({where:{bookingId}});
