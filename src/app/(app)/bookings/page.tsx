@@ -69,6 +69,7 @@ function BookingsPageContent() {
   const [viewingBlock, setViewingBlock] = useState<DateBlock | null>(null);
   const [pendingDelete, setPendingDelete] = useState<Booking | null>(null);
   const [alsoDeleteCleanings, setAlsoDeleteCleanings] = useState(false);
+  const [activeLockAdminKey, setActiveLockAdminKey] = useState("");
   /** The delete is in flight — the confirmation dialog spins. */
   const [deleting, setDeleting] = useState(false);
   // Cleanings a plain delete would keep — offered for deletion as well, e.g.
@@ -250,6 +251,14 @@ function BookingsPageContent() {
             <>
               <strong>{pendingDelete.guestName}</strong> —{" "}
               {formatDateRange(pendingDelete.checkIn, pendingDelete.checkOut)}.
+              <span className="mt-2 block text-xs text-slate-600">Any linked Tuya code must be verified revoked before this booking is removed.</span>
+              {pendingDelete.checkIn <= t && pendingDelete.checkOut >= t ? (
+                <label className="mt-2 block space-y-1 text-sm text-slate-700">
+                  <span>Lock administrator confirmation (if an active Tuya code exists)</span>
+                  <input type="password" autoComplete="off" value={activeLockAdminKey} onChange={e=>setActiveLockAdminKey(e.target.value)} className="block w-full rounded border border-slate-300 p-2" />
+                  <span className="block text-xs text-amber-700">Revoking a code may lock out a guest who is still checked in.</span>
+                </label>
+              ) : null}
               {keptCleanings.length === 0 ? (
                 <> Its auto-scheduled cleaning will be removed too.</>
               ) : (
@@ -288,7 +297,7 @@ function BookingsPageContent() {
             </>
           ) : null
         }
-        onCancel={() => setPendingDelete(null)}
+        onCancel={() => {setPendingDelete(null);setActiveLockAdminKey("");}}
         onConfirm={async () => {
           const target = pendingDelete;
           const withCleanings = alsoDeleteCleanings;
@@ -297,10 +306,11 @@ function BookingsPageContent() {
           // so there's no doubt about whether it went through.
           setDeleting(true);
           try {
-            await deleteBooking(target.id, { withCleanings });
+            await deleteBooking(target.id, { withCleanings, activeLockAdminKey });
+            setActiveLockAdminKey("");
             setPendingDelete(null);
           } catch {
-            alert("Couldn't delete this booking. Please try again.");
+            alert("Booking was not deleted. If it has a managed Tuya passcode, verify revocation in Prepare Stay or retry after the lock syncs.");
           } finally {
             setDeleting(false);
           }

@@ -7,6 +7,8 @@ import type {
 } from "@/lib/stay-preparation";
 
 import { requireSiteAccess } from "./access";
+import { readTuyaAccess, tuyaInstalled, verifyLockAdmin, withTuyaLease, invalidateTuyaWindows, requestTuyaSync } from "./tuya-lifecycle";
+import { parsePropertyTime } from "@/lib/tuya-access-window";
 
 const SETTINGS_ID = "default";
 const MAX_SHORT_TEXT = 200;
@@ -232,13 +234,15 @@ export async function listStayPreparation(): Promise<StayPreparationData> {
     return [settings, preparations, templates] as const;
   });
 
+  const tuya = await readTuyaAccess();
   return {
+    tuya: tuya.data,
     wifiName: settings.wifiName,
     wifiPassword: settings.wifiPassword,
     checkInTime: settings.checkInTime,
     checkOutTime: settings.checkOutTime,
     hostSignature: settings.hostSignature,
-    doorPasscodes: Object.fromEntries(preparations.map((item) => [item.bookingId, item.doorPasscode])),
+    doorPasscodes: { ...Object.fromEntries(preparations.filter(item=>!tuya.data.stays[item.bookingId]).map((item) => [item.bookingId, item.doorPasscode])), ...tuya.passcodes },
     suggestedPasscodeSuffixes: Object.fromEntries(preparations.flatMap((item) =>
       item.suggestedPasscodeSuffix ? [[item.bookingId, item.suggestedPasscodeSuffix]] : [],
     )),
@@ -250,10 +254,13 @@ export async function saveDoorPasscode(bookingId: string, doorPasscode: string):
   await requireSiteAccess();
   validateText(bookingId, "Booking", MAX_SHORT_TEXT, true);
   validateText(doorPasscode, "Door passcode", MAX_SHORT_TEXT);
-  await prisma.stayPreparation.upsert({
-    where: { bookingId },
-    create: { bookingId, doorPasscode: doorPasscode.trim() },
-    update: { doorPasscode: doorPasscode.trim() },
+  await withTuyaLease(async()=>{
+    if(tuyaInstalled() && await prisma.tuyaStayAccess.findUnique({where:{bookingId}})) throw new Error("A managed Tuya code cannot be replaced manually in the tracker.");
+    await prisma.stayPreparation.upsert({
+      where: { bookingId },
+      create: { bookingId, doorPasscode: doorPasscode.trim() },
+      update: { doorPasscode: doorPasscode.trim() },
+    });
   });
 }
 
@@ -263,6 +270,7 @@ export async function saveStayMessageSettings(input: {
   checkInTime: string;
   checkOutTime: string;
   hostSignature: string;
+  lockAdminKey?: string;
 }): Promise<void> {
   await requireSiteAccess();
   validateText(input.wifiName, "Wi-Fi name", MAX_SHORT_TEXT);
@@ -270,7 +278,13 @@ export async function saveStayMessageSettings(input: {
   validateText(input.checkInTime, "Check-in time", MAX_SHORT_TEXT, true);
   validateText(input.checkOutTime, "Check-out time", MAX_SHORT_TEXT, true);
   validateText(input.hostSignature, "Host signature", MAX_SHORT_TEXT, true);
-  await prisma.homestaySettings.upsert({
+  if(tuyaInstalled()){parsePropertyTime(input.checkInTime);parsePropertyTime(input.checkOutTime);}
+  await withTuyaLease(()=>prisma.$transaction(async tx=>{
+  if(tuyaInstalled()){
+    const current=await tx.homestaySettings.findUnique({where:{id:SETTINGS_ID}});
+    if(input.checkInTime.trim()!==(current?.checkInTime??"2:00 PM")||input.checkOutTime.trim()!==(current?.checkOutTime??"11:00 AM")) verifyLockAdmin(input.lockAdminKey??"");
+  }
+  await tx.homestaySettings.upsert({
     where: { id: SETTINGS_ID },
     create: {
       id: SETTINGS_ID,
@@ -288,6 +302,9 @@ export async function saveStayMessageSettings(input: {
       hostSignature: input.hostSignature.trim(),
     },
   });
+  await invalidateTuyaWindows(tx);
+  }));
+  requestTuyaSync();
 }
 
 export async function createGuestMessageTemplate(input: {

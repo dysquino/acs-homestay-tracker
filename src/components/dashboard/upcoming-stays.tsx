@@ -28,6 +28,8 @@ import {
 } from "@/lib/stay-preparation";
 import { DEFAULT_CLEANING_FEE, useStore } from "@/lib/store";
 import type { Booking } from "@/lib/types";
+import { verifyTuyaCodeForMessage } from "@/lib/data/tuya-actions";
+import { TuyaStayControls, accessStatusLabel } from "@/components/tuya/access-controls";
 
 const EMPTY: StayPreparationData = {
   doorPasscodes: {},
@@ -118,7 +120,7 @@ export function UpcomingStays() {
                     {booking.contactInfo ? <p className="mt-0.5 break-all text-xs text-slate-500">{booking.contactInfo}</p> : null}
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                    <StatusPill complete={hasPasscode} label={hasPasscode ? "Passcode added" : "Needs passcode"} />
+                    <StatusPill complete={hasPasscode} label={data.tuya?.stays[booking.id] ? (hasPasscode?"Tuya verified":accessStatusLabel(data.tuya.stays[booking.id])) : hasPasscode ? "Passcode added" : "Needs passcode"} />
                     <StatusPill complete={hasCleaner} label={hasCleaner ? turnover?.cleanerName ?? "Cleaner assigned" : "Needs cleaner"} />
                   </div>
                   <Button size="sm" variant={hasPasscode && hasCleaner ? "secondary" : "primary"} onClick={() => setSelected(booking)}>
@@ -146,9 +148,10 @@ export function UpcomingStays() {
 
       {selected ? (
         <StayPreparationModal
-          key={selected.id}
+          key={selected.id + ":" + (data.tuya?.stays[selected.id]?.status ?? "manual") + ":" + (data.tuya?.stays[selected.id]?.startAt ?? "") + ":" + (data.tuya?.stays[selected.id]?.endAt ?? "")}
           booking={selected}
           data={data}
+          refreshData={load}
           onClose={() => setSelected(null)}
           onPasscodeSaved={(bookingId, value) =>
             setData((current) => ({ ...current, doorPasscodes: { ...current.doorPasscodes, [bookingId]: value } }))
@@ -170,11 +173,13 @@ function StatusPill({ complete, label }: { complete: boolean; label: string }) {
 function StayPreparationModal({
   booking,
   data,
+  refreshData,
   onClose,
   onPasscodeSaved,
 }: {
   booking: Booking;
   data: StayPreparationData;
+  refreshData: () => Promise<void>;
   onClose: () => void;
   onPasscodeSaved: (bookingId: string, value: string) => void;
 }) {
@@ -182,18 +187,23 @@ function StayPreparationModal({
   const { user } = useIdentity();
   const turnover = cleaning.find((item) => item.bookingId === booking.id);
   const savedPasscode = data.doorPasscodes[booking.id] ?? "";
+  const managedAccess = data.tuya?.stays[booking.id];
   const importedSuffix = data.suggestedPasscodeSuffixes[booking.id];
-  const initialPasscode = savedPasscode || suggestDoorPasscode(booking, importedSuffix);
+  const initialPasscode = savedPasscode || (managedAccess ? "" : suggestDoorPasscode(booking, importedSuffix));
   const [passcode, setPasscode] = useState(initialPasscode);
   const [cleaner, setCleaner] = useState(turnover?.cleanerName ?? "");
+  const managedCode = managedAccess && savedPasscode ? savedPasscode : "";
+  const effectiveCheckIn = managedCode && managedAccess?.earlyMinutes !== null && managedAccess?.startAt ? new Intl.DateTimeFormat("en-PH",{timeZone:"Asia/Manila",hour:"numeric",minute:"2-digit"}).format(new Date(managedAccess.startAt)) : data.checkInTime;
+  const effectiveCheckOut = managedCode && managedAccess?.lateMinutes !== null && managedAccess?.endAt ? new Intl.DateTimeFormat("en-PH",{timeZone:"Asia/Manila",hour:"numeric",minute:"2-digit"}).format(new Date(managedAccess.endAt)) : data.checkOutTime;
+
   const [drafts, setDrafts] = useState<Record<string, string>>(() => {
     const variables = messageVariables(
       booking,
       data.wifiName,
       data.wifiPassword,
       savedPasscode,
-      data.checkInTime,
-      data.checkOutTime,
+      effectiveCheckIn,
+      effectiveCheckOut,
       data.hostSignature,
     );
     return Object.fromEntries(data.templates.map((template) => [template.id, renderGuestMessage(template.body, variables)]));
@@ -248,8 +258,8 @@ function StayPreparationModal({
       data.wifiName,
       data.wifiPassword,
       savedPasscode,
-      data.checkInTime,
-      data.checkOutTime,
+      effectiveCheckIn,
+      effectiveCheckOut,
       data.hostSignature,
     );
     setDrafts((current) => ({ ...current, [template.id]: renderGuestMessage(template.body, variables) }));
@@ -266,8 +276,8 @@ function StayPreparationModal({
       data.wifiName,
       data.wifiPassword,
       value,
-      data.checkInTime,
-      data.checkOutTime,
+      effectiveCheckIn,
+      effectiveCheckOut,
       data.hostSignature,
     );
     setDrafts((current) => Object.fromEntries(data.templates.map((template) => [
@@ -280,6 +290,16 @@ function StayPreparationModal({
 
   async function copyMessage(templateId: string) {
     try {
+      const template = data.templates.find(t=>t.id===templateId);
+      if (managedAccess && /\{\{\s*door_passcode\s*\}\}/i.test(template?.body ?? "")) {
+        if (!await verifyTuyaCodeForMessage(booking.id)) {setError("The lock could not verify this passcode. Refresh status before sharing.");return;}
+        const latest = await listStayPreparation();
+        const fresh = latest.tuya?.stays[booking.id];
+        if (latest.doorPasscodes[booking.id] !== savedPasscode || fresh?.status !== "CONFIRMED" || fresh?.startAt !== managedAccess.startAt || fresh?.endAt !== managedAccess.endAt || !savedPasscode) {
+          setError("Tuya access has changed or is unverified. Refresh the stay before copying instructions.");
+          return;
+        }
+      }
       await navigator.clipboard.writeText(drafts[templateId] ?? "");
       setCopied(templateId);
       window.setTimeout(() => setCopied((current) => (current === templateId ? null : current)), 1800);
@@ -292,7 +312,8 @@ function StayPreparationModal({
     <Modal open title={`Prepare ${booking.guestName}’s stay`} description={formatDateRange(booking.checkIn, booking.checkOut)} onClose={onClose} wide>
       <div className="space-y-5">
         <ChecklistSection number="1" title="Add the door passcode" complete={Boolean(data.doorPasscodes[booking.id]?.trim())}>
-          <div className="flex flex-col gap-2 sm:flex-row">
+          {data.tuya && (data.tuya.enabled || managedAccess) ? <TuyaStayControls bookingId={booking.id} data={data.tuya} code={savedPasscode} refresh={refreshData}/> : null}
+          {!managedAccess ? <div className="flex flex-col gap-2 sm:flex-row mt-3">
             <div className="flex-1">
               <Input value={passcode} onChange={(event) => setPasscode(event.target.value)} placeholder="Enter the passcode for this stay" autoComplete="off" />
               {!savedPasscode ? (
@@ -308,7 +329,7 @@ function StayPreparationModal({
             <Button variant="primary" loading={saving === "passcode"} disabled={saving !== null || passcode.trim() === data.doorPasscodes[booking.id]?.trim()} onClick={() => void saveCode()}>
               {saving === "passcode" ? "Saving…" : "Save passcode"}
             </Button>
-          </div>
+          </div> : null}
         </ChecklistSection>
 
         <ChecklistSection number="2" title="Prepare guest messages" complete={data.templates.length > 0}>
@@ -327,7 +348,7 @@ function StayPreparationModal({
                     setEditedDrafts((current) => new Set(current).add(template.id));
                   }} />
                   <div className="mt-2 flex justify-end">
-                    <Button size="sm" variant="primary" onClick={() => void copyMessage(template.id)}>
+                    <Button size="sm" variant="primary" disabled={!!managedAccess && !savedPasscode && /\{\{\s*door_passcode\s*\}\}/i.test(template.body)} onClick={() => void copyMessage(template.id)}>
                       {copied === template.id ? <CheckIcon className="h-3.5 w-3.5" /> : <CopyIcon className="h-3.5 w-3.5" />}
                       {copied === template.id ? "Copied" : "Copy message"}
                     </Button>

@@ -1,6 +1,7 @@
 import { PageHeader } from "@/components/layout/app-shell";
 import { Card } from "@/components/ui/card";
 import { GuestMessageSettings } from "@/components/settings/guest-message-settings";
+import { TuyaDefaults } from "@/components/tuya/access-controls";
 import { NotificationSettings } from "@/components/settings/notification-settings";
 import { getPaymentConfig } from "@/lib/data/payment-config";
 import { listStayPreparation } from "@/lib/data/stay-preparation";
@@ -51,6 +52,10 @@ export default async function PaymentSettingsPage() {
           </Card>
         </section>
 
+        {stayPreparation.tuya ? <section id="tuya-access" className="scroll-mt-24">
+          <div className="mb-3"><h2 className="text-lg font-semibold text-slate-900">Door access</h2><p className="mt-0.5 text-sm text-slate-500">Booking-linked temporary passcodes and turnover safeguards.</p></div>
+          <Card className="max-w-xl"><TuyaDefaults initial={stayPreparation.tuya}/></Card>
+        </section> : null}
         <section id="guest-messages" className="scroll-mt-24">
           <div className="mb-3">
             <h2 className="text-lg font-semibold text-slate-900">Guest messages</h2>

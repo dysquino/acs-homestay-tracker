@@ -10,6 +10,7 @@ import { requireSiteAccess } from "./access";
 import { loadPendingRequests } from "./loaders";
 import { assertNoAirbnbClash } from "./airbnb-calendar";
 import { createBookingWithTurnover } from "./booking-create";
+import { withTuyaLease, requestTuyaSync } from "./tuya-lifecycle";
 import { refreshPaymentStatus } from "./booking-payment-status";
 import { bookingFromDb, bookingPaymentToDb, dateToISO } from "./mappers";
 
@@ -124,7 +125,7 @@ export async function approveBookingRequestWithPayment(
     const pending = await prisma.bookingRequest.findUnique({ where: { id } });
     if (pending) await assertNoAirbnbClash(dateToISO(pending.checkIn), dateToISO(pending.checkOut));
 
-    const booking = await prisma.$transaction(async (tx) => {
+    const booking = await withTuyaLease(() => prisma.$transaction(async (tx) => {
       const req = await tx.bookingRequest.findUnique({ where: { id } });
       if (!req || req.status !== "PENDING") {
         throw new ValidationError("This request was already handled — refresh to see the latest.");
@@ -195,7 +196,8 @@ export async function approveBookingRequestWithPayment(
       // Re-read so the returned booking carries the derived payment status
       // rather than the placeholder written at creation.
       return tx.booking.findUniqueOrThrow({ where: { id: created.id } });
-    });
+    }));
+    requestTuyaSync();
     return { ok: true, booking: bookingFromDb(booking) };
   } catch (e) {
     if (e instanceof ValidationError) return { ok: false, error: e.message };

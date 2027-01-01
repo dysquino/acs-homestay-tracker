@@ -7,6 +7,7 @@ import type { BookingInput } from "@/lib/types";
 
 import { bookingToDb, isoToDate } from "./mappers";
 import { assertNoOverlap, assertNotBlocked } from "./overlap";
+import { enqueueTuyaAccess, invalidateTuyaWindows } from "./tuya-lifecycle";
 
 /**
  * Creates a booking and its auto-suggested turnover cleaning (scheduled for
@@ -32,5 +33,7 @@ export async function createBookingWithTurnover(tx: Prisma.TransactionClient, in
       createdBy: created.createdBy,
     },
   });
+  await enqueueTuyaAccess(tx, created);
+  await invalidateTuyaWindows(tx);
   return created;
 }

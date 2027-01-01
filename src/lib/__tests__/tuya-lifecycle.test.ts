@@ -1,0 +1,148 @@
+import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
+import type { TuyaStayAccess } from "@prisma/client";
+const mocks=vi.hoisted(()=>{
+  const db={
+    booking:{findMany:vi.fn(),findUnique:vi.fn()},
+    dateBlock:{findMany:vi.fn()},homestaySettings:{findUnique:vi.fn()},
+    stayPreparation:{findUnique:vi.fn()},
+    tuyaAccessSettings:{findUnique:vi.fn()},
+    tuyaAccessEvent:{create:vi.fn()},
+    tuyaAccessLease:{createMany:vi.fn(),updateMany:vi.fn()},
+    tuyaStayAccess:{findMany:vi.fn(),findUnique:vi.fn(),update:vi.fn(),create:vi.fn(),updateMany:vi.fn()},
+  };
+  const remote={list:vi.fn(),get:vi.fn(),create:vi.fn(),modify:vi.fn(),revoke:vi.fn()};
+  return {db,remote};
+});
+vi.mock("@/lib/prisma",()=>({prisma:mocks.db}));
+vi.mock("../data/airbnb-calendar",()=>({airbnbBlocks:vi.fn(async()=>({blocks:[],finished:[],status:{enabled:true,fetchedAt:"2099-01-01",error:null}}))}));
+vi.mock("../tuya-client",async importOriginal=>{
+  const actual=await importOriginal<typeof import("../tuya-client")>();
+  return {...actual,TuyaClient:vi.fn(function(){return mocks.remote;})};
+});
+import { enqueueTuyaAccess, readTuyaAccess, remoteConfirmed, remoteOverlaps, revokeBeforeBookingDelete, syncTuyaAccess, withTuyaLease } from "../data/tuya-lifecycle";
+import { getTuyaConfig, sealPin } from "../tuya-client";
+
+const booking={id:"b1",checkIn:new Date("2099-01-10"),checkOut:new Date("2099-01-12")};
+const start=new Date("2099-01-10T03:00:00Z"),end=new Date("2099-01-12T06:00:00Z");
+function base():TuyaStayAccess {return {bookingId:"b1",deviceId:"synthetic-lock",remoteName:"acs-test",remoteId:null,pinCipher:null,status:"QUEUED",startAt:null,endAt:null,earlyMinutes:null,lateMinutes:null,verifiedAt:null,lastError:null,createdAt:new Date(),updatedAt:new Date()};}
+let row:TuyaStayAccess;
+function remote(phase=2){return {id:42,name:"acs-test",phase,effective_time:+start/1000,invalid_time:+end/1000};}
+beforeEach(()=>{
+  vi.clearAllMocks();
+  vi.stubEnv("TUYA_LOCK_ENABLED","true");vi.stubEnv("TUYA_LOCK_INSTALLED","true");vi.stubEnv("TUYA_CLIENT_ID","test");
+  vi.stubEnv("TUYA_CLIENT_SECRET","0123456789abcdef0123456789abcdef");vi.stubEnv("TUYA_DEVICE_ID","synthetic-lock");vi.stubEnv("TUYA_PIN_KEY",Buffer.alloc(32,7).toString("base64"));
+  vi.stubEnv("TUYA_ADMIN_KEY","synthetic-admin-key-for-tests");vi.stubEnv("SITE_PASSWORD","synthetic");vi.stubEnv("CRON_SECRET","synthetic");
+  row=base();
+  const d=mocks.db;
+  d.booking.findMany.mockResolvedValue([booking]);d.booking.findUnique.mockResolvedValue(booking);
+  d.dateBlock.findMany.mockResolvedValue([]);d.homestaySettings.findUnique.mockResolvedValue(null);
+  d.tuyaAccessSettings.findUnique.mockResolvedValue(null);d.stayPreparation.findUnique.mockResolvedValue(null);
+  d.tuyaAccessLease.createMany.mockResolvedValue({count:1});d.tuyaAccessLease.updateMany.mockResolvedValue({count:1});
+  d.tuyaStayAccess.findMany.mockImplementation(async()=>[row]);d.tuyaStayAccess.findUnique.mockImplementation(async()=>row);
+  d.tuyaStayAccess.update.mockImplementation(async({data})=>{row={...row,...data};return row;});
+  d.tuyaStayAccess.create.mockImplementation(async({data})=>{row={...base(),...data};return row;});
+  mocks.remote.list.mockResolvedValue([]);mocks.remote.get.mockResolvedValue(remote());mocks.remote.create.mockResolvedValue("42");
+  mocks.remote.modify.mockResolvedValue(true);mocks.remote.revoke.mockResolvedValue(true);
+});
+afterEach(()=>vi.unstubAllEnvs());
+describe("Tuya booking lifecycle (mock lock; no network)",()=>{
+  it("is disabled unless explicitly configured",async()=>{
+    vi.stubEnv("TUYA_LOCK_ENABLED","false");
+    expect(await syncTuyaAccess()).toMatchObject({skipped:expect.any(String)});
+    expect(mocks.remote.create).not.toHaveBeenCalled();
+  });
+  it("queues only new confirmed bookings, does not replace manually saved codes, and does not require payout",async()=>{
+    mocks.db.tuyaStayAccess.findUnique.mockResolvedValue(null);
+    await enqueueTuyaAccess(mocks.db as never,booking);
+    expect(mocks.db.tuyaStayAccess.create).toHaveBeenCalledWith({data:expect.objectContaining({bookingId:"b1",deviceId:"synthetic-lock"})});
+    mocks.db.stayPreparation.findUnique.mockResolvedValue({doorPasscode:"manual"});
+    mocks.db.tuyaStayAccess.create.mockClear();
+    await enqueueTuyaAccess(mocks.db as never,booking);
+    expect(mocks.db.tuyaStayAccess.create).not.toHaveBeenCalled();
+  });
+  it("creates one encrypted PIN, validates identity and exact window, then exposes only a seven-digit verified code",async()=>{
+    await syncTuyaAccess();
+    expect(mocks.remote.create).toHaveBeenCalledOnce();
+    expect(mocks.remote.create).toHaveBeenCalledWith("acs-test",expect.stringMatching(/^\d{7}$/),start,end);
+    expect(row.status).toBe("CONFIRMED");expect(row.remoteId).toBe("42");
+    const result=await readTuyaAccess();
+    expect(result.passcodes.b1).toMatch(/^\d{7}#$/);
+    expect(JSON.stringify(result.data)).not.toContain(row.pinCipher);
+    await syncTuyaAccess();
+    expect(mocks.remote.create).toHaveBeenCalledOnce();
+  });
+  it("does not expose a queued or undelivered PIN",async()=>{
+    mocks.remote.get.mockResolvedValue(remote(1));
+    await syncTuyaAccess();
+    expect(row.status).toBe("SYNCING");expect((await readTuyaAccess()).passcodes).toEqual({});
+  });
+  it("recovers an ambiguous create by opaque name and exact window without submitting a second creation",async()=>{
+    mocks.remote.create.mockRejectedValue(new Error("timeout"));
+    await syncTuyaAccess();
+    expect(row.status).toBe("REVIEW");expect(row.pinCipher).toBeTruthy();
+    mocks.remote.list.mockResolvedValue([remote()]);
+    await syncTuyaAccess();
+    expect(row.remoteId).toBe("42");expect(row.status).toBe("CONFIRMED");expect(mocks.remote.create).toHaveBeenCalledOnce();
+  });
+  it("won't repeat an ambiguous create if Tuya has no verifiable matching record",async()=>{
+    mocks.remote.create.mockRejectedValue(new Error("timeout"));
+    await syncTuyaAccess();await syncTuyaAccess();
+    expect(mocks.remote.create).toHaveBeenCalledOnce();expect(row.status).toBe("REVIEW");
+  });
+  it("blocks creation if another remote temporary password overlaps",async()=>{
+    mocks.remote.list.mockResolvedValue([{...remote(),id:77,name:"other"}]);
+    await syncTuyaAccess();
+    expect(row.status).toBe("REVIEW");expect(mocks.remote.create).not.toHaveBeenCalled();
+  });
+  it("queues instead of evicting an existing credential when capacity is full",async()=>{
+    mocks.remote.list.mockResolvedValue(Array.from({length:10},(_,i)=>({id:i+100,name:"other",phase:2,effective_time:+end/1000+7200,invalid_time:+end/1000+10800})));
+    await syncTuyaAccess();expect(row.status).toBe("QUEUED");expect(mocks.remote.revoke).not.toHaveBeenCalled();expect(mocks.remote.create).not.toHaveBeenCalled();
+  });
+  it("reschedules the existing code rather than creating another",async()=>{
+    const priorEnd=new Date(+end+3600_000);
+    row={...row,status:"CHECK_REQUIRED",remoteId:"42",pinCipher:sealPin("7654321",getTuyaConfig()!.pinKey,"b1"),startAt:start,endAt:priorEnd};
+    mocks.remote.get.mockResolvedValueOnce({...remote(),invalid_time:+priorEnd/1000}).mockResolvedValueOnce(remote());
+    await syncTuyaAccess();
+    expect(mocks.remote.modify).toHaveBeenCalledWith("42","acs-test","7654321",start,end);
+    expect(mocks.remote.create).not.toHaveBeenCalled();expect(row.status).toBe("CONFIRMED");
+  });
+  it("does not provide a managed passcode when the feature is paused",async()=>{
+    row={...row,status:"CONFIRMED",remoteId:"42",pinCipher:sealPin("7654321",getTuyaConfig()!.pinKey,"b1"),startAt:start,endAt:end,verifiedAt:new Date()};
+    vi.stubEnv("TUYA_LOCK_ENABLED","false");
+    expect((await readTuyaAccess()).passcodes).toEqual({});
+    // Revocation is not silently bypassed when the write switch is off.
+    await expect(revokeBeforeBookingDelete("b1")).rejects.toThrow(/not deleted/);
+    expect(mocks.remote.revoke).not.toHaveBeenCalled();
+  });
+  it("revokes by exact ID and requires the device to report deletion before allowing booking deletion",async()=>{
+    row={...row,status:"CONFIRMED",remoteId:"42",pinCipher:sealPin("7654321",getTuyaConfig()!.pinKey,"b1"),startAt:start,endAt:end};
+    mocks.remote.get.mockResolvedValueOnce(remote()).mockResolvedValueOnce(remote(0));
+    await revokeBeforeBookingDelete("b1");
+    expect(mocks.remote.revoke).toHaveBeenCalledWith("42");
+    expect(row.status).toBe("REVOKED");expect(row.pinCipher).toBeNull();
+  });
+  it("keeps the booking when deletion is not confirmed, and retries without creating a replacement",async()=>{
+    row={...row,status:"CONFIRMED",remoteId:"42",pinCipher:sealPin("7654321",getTuyaConfig()!.pinKey,"b1"),startAt:start,endAt:end};
+    mocks.remote.get.mockResolvedValueOnce(remote()).mockResolvedValueOnce(remote(3));
+    await expect(revokeBeforeBookingDelete("b1")).rejects.toThrow(/Booking was kept/);
+    expect(row.status).toBe("REVOKING");expect((await readTuyaAccess()).passcodes).toEqual({});
+    mocks.remote.get.mockResolvedValue(remote(0));await syncTuyaAccess();
+    expect(row.status).toBe("REVOKED");expect(mocks.remote.create).not.toHaveBeenCalled();
+  });
+  it("requires separate owner confirmation before revoking a currently active credential",async()=>{
+    row={...row,status:"CONFIRMED",remoteId:"42",startAt:new Date(Date.now()-60_000),endAt:new Date(Date.now()+60_000)};
+    await expect(revokeBeforeBookingDelete("b1")).rejects.toThrow(/administrator confirmation/);
+    expect(mocks.remote.revoke).not.toHaveBeenCalled();
+  });
+  it("will not perform a mutation while the worker owns the lease",async()=>{
+    mocks.db.tuyaAccessLease.updateMany.mockResolvedValue({count:0});
+    const fn=vi.fn();await expect(withTuyaLease(fn)).rejects.toThrow(/syncing/);expect(fn).not.toHaveBeenCalled();
+  });
+  it("only accepts sent status and exact timestamps; excludes its own password from overlap check",()=>{
+    expect(remoteConfirmed(remote(),start,end)).toBe(true);
+    expect(remoteConfirmed(remote(1),start,end)).toBe(false);
+    expect(remoteConfirmed({...remote(),delivery_status:3},start,end)).toBe(false);
+    expect(remoteOverlaps(remote(),start,end,"42")).toBe(false);
+    expect(remoteOverlaps(remote(),start,end,"other")).toBe(true);
+  });
+});
