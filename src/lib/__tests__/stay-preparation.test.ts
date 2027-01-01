@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 
 import {
   messageVariables,
+  previewDoorPasscode,
+  containsDoorPasscodeVariable,
   renderGuestMessage,
   suggestDoorPasscode,
 } from "../stay-preparation";
@@ -46,6 +48,16 @@ describe("guest message templates", () => {
         variables,
       ),
     ).toBe("Hi Mika | 2:00 PM Oct 20, 2026 | 11:00 AM Oct 23, 2026 | ACs WiFi | island-wifi | 4821 | The ACs");
+  });
+
+  it("previews the nominated code in guest instructions with a warning until verified", () => {
+    const body = "Hi {{guest_name}}, door access: {{door_passcode}}";
+    const draft = (verified: string, nominated?: string) => renderGuestMessage(body, messageVariables(booking, "", "", previewDoorPasscode(verified, nominated), "2:00 PM", "11:00 AM", ""));
+    expect(draft("", "1234567#")).toBe("Hi Mika, door access: 1234567# (unverified - do not send yet)");
+    expect(draft("1234567#", "7654321#")).toBe("Hi Mika, door access: 1234567#");
+    expect(containsDoorPasscodeVariable(body)).toBe(true);
+    expect(containsDoorPasscodeVariable("{{ DOOR_PASSCODE }}")).toBe(true);
+    expect(containsDoorPasscodeVariable("Hi {{guest_name}}")).toBe(false);
   });
 
   it("shows useful prompts when stay details have not been added", () => {
