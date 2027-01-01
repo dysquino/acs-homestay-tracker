@@ -40,7 +40,7 @@ export async function setTuyaAccessOverride(bookingId:string, earlyTime:string|n
     const earlyMinutes=accessOverrideMinutes(earlyTime,property?.checkInTime??"2:00 PM","early");
     const lateMinutes=accessOverrideMinutes(lateTime,property?.checkOutTime??"11:00 AM","late");
     const row=await prisma.tuyaStayAccess.findUniqueOrThrow({where:{bookingId}});
-    if (["REVOKED","REVOKING","EXPIRED"].includes(row.status)) throw new ValidationError("Access is no longer editable.");
+    if (row.isStandalone || row.pendingName || ["REVOKED","REVOKING","EXPIRED"].includes(row.status)) throw new ValidationError("Access is no longer editable.");
     await invalidateTuyaWindows(prisma);
     await prisma.tuyaStayAccess.update({where:{bookingId},data:{earlyMinutes,lateMinutes}});
     try {
@@ -73,7 +73,7 @@ export async function setTuyaAccessDefaults(input:AccessBuffers,confirmed:boolea
     await prisma.tuyaAccessSettings.upsert({where:{id:"default"},create:{id:"default",...values},update:values});
     try {
       const plans=await loadTuyaPlans();
-      const rows=await prisma.tuyaStayAccess.findMany({where:{status:{notIn:["REVOKED","EXPIRED","REVOKING"]}},select:{bookingId:true}});
+      const rows=await prisma.tuyaStayAccess.findMany({where:{isStandalone:false,status:{notIn:["REVOKED","EXPIRED","REVOKING"]}},select:{bookingId:true}});
       if(rows.some(r=>!plans.get(r.bookingId)?.ok)) throw new ValidationError("These settings would create a conflicting access window. Reduce a buffer or review the affected stay.");
     } catch(e) {
       if(previous)await prisma.tuyaAccessSettings.update({where:{id:"default"},data:{earlyMinutes:previous.earlyMinutes,lateMinutes:previous.lateMinutes,cleaningMinutes:previous.cleaningMinutes}});

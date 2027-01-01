@@ -834,6 +834,11 @@ model AirbnbNotified {
 /// must survive booking deletion. PIN ciphertext is never sent to a client.
 model TuyaStayAccess {
   bookingId       String   @id
+  isStandalone    Boolean  @default(false)
+  pendingName     String?
+  pendingPinCipher String?
+  pendingStartAt  DateTime?
+  pendingEndAt    DateTime?
   deviceId        String
   remoteName      String   @unique
   remoteId        String?

@@ -70,7 +70,7 @@ export async function enqueueTuyaAccess(tx: Prisma.TransactionClient, booking: {
 /** Hide potentially stale managed codes immediately after a calendar change. */
 export async function invalidateTuyaWindows(tx: Prisma.TransactionClient) {
   if (!tuyaInstalled()) return;
-  await tx.tuyaStayAccess.updateMany({ where: { status: "CONFIRMED", endAt: { gt: new Date() } }, data: { status: "CHECK_REQUIRED" } });
+  await tx.tuyaStayAccess.updateMany({ where: { isStandalone:false, status: "CONFIRMED", endAt: { gt: new Date() } }, data: { status: "CHECK_REQUIRED" } });
 }
 export function requestTuyaSync() {
   if (!tuyaInstalled()) return;
@@ -99,7 +99,7 @@ export async function loadTuyaPlans(): Promise<Map<string, AccessPlan>> {
     settings ?? DEFAULT_ACCESS_BUFFERS, calendar.status.enabled && !!calendar.status.fetchedAt && !calendar.status.error);
 }
 
-const idOf = (p: RemotePassword) => { const id = p.id ?? p.password_id; return typeof id === "number" && !Number.isSafeInteger(id) ? "" : /^\d+$/.test(String(id ?? "")) ? String(id) : ""; };
+export const idOf = (p: RemotePassword) => { const id = p.id ?? p.password_id; return typeof id === "number" && !Number.isSafeInteger(id) ? "" : /^\d+$/.test(String(id ?? "")) ? String(id) : ""; };
 export function remoteMatches(p: RemotePassword, row: Pick<TuyaStayAccess, "remoteName" | "remoteId">) {
   return p.name === row.remoteName && (!!idOf(p) && (!row.remoteId || idOf(p) === row.remoteId));
 }
@@ -114,7 +114,18 @@ export function remoteOverlaps(p: RemotePassword, start: Date, end: Date, ownId?
   return p.effective_time < end.getTime()/1000 + gapMinutes*60 && p.invalid_time > start.getTime()/1000 - gapMinutes*60;
 }
 
-async function revokeLocked(row: TuyaStayAccess, client: TuyaClient) {
+/** Staff access can occupy the turnover interval, but cannot overlap a guest.
+ * Unknown/vendor-only credentials retain the conservative cleaning gap. */
+export async function guestRemoteConflict(list:RemotePassword[],start:Date,end:Date,ownId:string|null,gap:number,deviceId:string){
+  if(!list.length)return false;
+  const staff=await prisma.tuyaStayAccess.findMany({where:{isStandalone:true,deviceId,remoteId:{not:null}},select:{isStandalone:true,remoteId:true,remoteName:true,pendingName:true}});
+  return list.some(p=>remoteOverlaps(p,start,end,ownId,staff.some(r=>r.isStandalone&&r.remoteId===idOf(p)&&(r.remoteName===p.name||r.pendingName===p.name))?0:gap));
+}
+const clearPending = {pendingName:null,pendingPinCipher:null,pendingStartAt:null,pendingEndAt:null};
+function matchesRevocation(remote:RemotePassword,row:TuyaStayAccess) {
+  return remoteMatches(remote,row) || (!!row.remoteId && !!row.pendingName && remoteMatches(remote,{remoteId:row.remoteId,remoteName:row.pendingName}));
+}
+export async function revokeLocked(row: TuyaStayAccess, client: TuyaClient) {
   if (STOPPED.includes(row.status)) return true;
   let remoteId = row.remoteId;
   if (!remoteId) {
@@ -127,8 +138,8 @@ async function revokeLocked(row: TuyaStayAccess, client: TuyaClient) {
     row = await transition(row, "REVOKING", { remoteId });
   }
   const p = await client.get(remoteId);
-  if (!remoteMatches(p, row)) throw new Error("Unexpected credential identity");
-  if (p.phase === 0) { await transition(row, "REVOKED", { pinCipher: null, verifiedAt: new Date() }); return true; }
+  if (!matchesRevocation(p, row)) throw new Error("Unexpected credential identity");
+  if (p.phase === 0) { await transition(row, "REVOKED", { pinCipher: null, verifiedAt: new Date(), ...clearPending }); return true; }
   row = await transition(row, "REVOKING");
   if (p.phase !== 3) {
     const result = await client.revoke(remoteId);
@@ -136,8 +147,8 @@ async function revokeLocked(row: TuyaStayAccess, client: TuyaClient) {
   }
   // A deletion request is not sufficient: verify the lock reports deleted.
   const verified = await client.get(remoteId);
-  if (remoteMatches(verified, row) && verified.phase === 0) {
-    await transition(row, "REVOKED", { pinCipher: null, verifiedAt: new Date() }); return true;
+  if (matchesRevocation(verified, row) && verified.phase === 0) {
+    await transition(row, "REVOKED", { pinCipher: null, verifiedAt: new Date(), ...clearPending }); return true;
   }
   await transition(row, "REVOKING", {}, "Tuya has not confirmed revocation. Booking kept; retry after sync.");
   return false;
@@ -163,9 +174,76 @@ export async function revokeBeforeBookingDelete(bookingId: string, activeConfirm
   throw new ValidationError("Passcode revocation is not verified. Booking was kept; retry after Tuya syncs.");
 }
 
-async function syncOne(row: TuyaStayAccess, plan: AccessPlan | undefined, cfg: TuyaConfig, client: TuyaClient, now: Date) {
+/** Only a new revision label plus the exact ID/window proves a modification.
+ * Lost responses are reconciled by reading, not blindly resubmitting a write. */
+export async function reconcilePendingEdit(row:TuyaStayAccess,client:TuyaClient,plans?:Map<string,AccessPlan>) {
+  if(!row.remoteId||!row.pendingName||!row.pendingPinCipher||!row.pendingStartAt||!row.pendingEndAt) {
+    await transition(row,"REVIEW",{},"Passcode change metadata is incomplete.");return;
+  }
+  const remote=await client.get(row.remoteId);
+  if(!matchesRevocation(remote,row)||remote.phase===0||remote.phase===3||[3,4,5,6].includes(remote.delivery_status??0)) {
+    await transition(row,"REVIEW",{},"Tuya did not verify the passcode edit. Review the exact record in the app.");return;
+  }
+  if(remote.name===row.pendingName&&remoteConfirmed(remote,row.pendingStartAt,row.pendingEndAt)) {
+    const plan=plans?.get(row.bookingId);
+    const safe=!plans||(row.isStandalone?![...plans.values()].some(p=>p.ok&&p.window.start<row.pendingEndAt!&&p.window.end>row.pendingStartAt!):!!plan?.ok&&row.pendingStartAt>=plan.window.start&&+row.pendingEndAt===+plan.window.end);
+    await transition(row,safe?"CONFIRMED":"CHECK_REQUIRED",{remoteName:row.pendingName,pinCipher:row.pendingPinCipher,startAt:row.pendingStartAt,endAt:row.pendingEndAt,verifiedAt:new Date(),...clearPending},safe?undefined:"The booking access plan changed; review before sharing.");return;
+  }
+  const accepted=remote.name===row.pendingName&&remote.effective_time===Math.floor(+row.pendingStartAt/1000)&&remote.invalid_time===Math.floor(+row.pendingEndAt/1000);
+  await transition(row,accepted?"EDIT_SYNCING":"EDITING",{},"Waiting for Tuya to confirm the changed credential. No duplicate edit will be submitted.");
+}
+export async function stagePasscodeEdit(row:TuyaStayAccess,client:TuyaClient,cfg:TuyaConfig,name:string,pin:string,start:Date,end:Date) {
+  if(row.pendingName||!row.remoteId||["REVOKED","EXPIRED","REVOKING"].includes(row.status))throw new ValidationError("This credential cannot be edited until its current operation is resolved.");
+  const remote=await client.get(row.remoteId);
+  if(!remoteMatches(remote,row)||![1,2].includes(remote.phase??-1)||[3,4,5,6].includes(remote.delivery_status??0)||!row.startAt||!row.endAt||remote.effective_time!==Math.floor(+row.startAt/1000)||remote.invalid_time!==Math.floor(+row.endAt/1000))throw new ValidationError("The exact current lock credential and validity window could not be verified. Refresh before editing.");
+  const pendingName=guestPasswordName(name,`${row.bookingId}:${randomUUID()}`);
+  row=await transition(row,"EDITING",{pendingName,pendingPinCipher:sealPin(pin,cfg.pinKey,row.bookingId),pendingStartAt:start,pendingEndAt:end});
+  try {
+    const accepted=await client.modify(row.remoteId!,pendingName,pin,start,end);
+    if(accepted!==true){await transition(row,"REVIEW",{},"Tuya did not accept the edit; verify before trying again.");return;}
+    await reconcilePendingEdit(row,client);
+  } catch { await transition(row,"EDITING",{},"Edit outcome is uncertain. Refresh without resubmitting."); }
+}
+
+export async function reconcileStandalone(row:TuyaStayAccess,client:TuyaClient,now:Date,plans:Map<string,AccessPlan>) {
+  if(!row.startAt||!row.endAt){await transition(row,"REVIEW",{},"Credential validity window is missing.");return;}
+  if(!row.remoteId){
+    const matches=(await client.list()).filter(p=>remoteMatches(p,row)&&p.effective_time===Math.floor(+row.startAt!/1000)&&p.invalid_time===Math.floor(+row.endAt!/1000));
+    if(matches.length!==1){await transition(row,"REVIEW",{},"Previous creation is uncertain. No duplicate code will be created.");return;}
+    row=await transition(row,"SYNCING",{remoteId:idOf(matches[0])});
+  }
+  const remote=await client.get(row.remoteId!);
+  if(!remoteMatches(remote,row)){await transition(row,"REVIEW",{},"Remote credential identity changed; review in Tuya.");return;}
+  if(remote.phase===0){await transition(row,"REVOKED",{pinCipher:null,...clearPending,verifiedAt:new Date()});return;}
+  if(remote.phase===3){await transition(row,"REVOKING",{},"Waiting for lock revocation.");return;}
+  if([3,4,5,6].includes(remote.delivery_status??0)){await transition(row,"REVIEW",{},"Tuya reports failed or conflicting delivery.");return;}
+  if(row.endAt!<=now&&remote.invalid_time===Math.floor(+row.endAt!/1000)){await transition(row,"EXPIRED",{pinCipher:null,...clearPending});return;}
+  if([...plans.values()].some(p=>p.ok&&p.window.start<row.endAt!&&p.window.end>row.startAt!)){
+    await transition(row,"REVIEW",{},"Standalone code overlaps a guest reservation. Review and revoke if appropriate.");return;
+  }
+  if(remoteConfirmed(remote,row.startAt!,row.endAt!))await transition(row,"CONFIRMED",{verifiedAt:new Date()});
+  else await transition(row,"SYNCING",{},"Waiting for the lock to accept the passcode.");
+}
+
+export async function createStandaloneCredential(cfg:TuyaConfig,client:TuyaClient,name:string,pin:string,start:Date,end:Date) {
+  const bookingId=`standalone:${randomUUID()}`;
+  const row=await prisma.tuyaStayAccess.create({data:{bookingId,isStandalone:true,deviceId:cfg.deviceId,remoteName:guestPasswordName(name,bookingId),pinCipher:sealPin(pin,cfg.pinKey,bookingId),startAt:start,endAt:end,status:"CREATING"}});
+  await event(bookingId,"MANUAL_CREATE");
+  try {
+    const remoteId=await client.create(row.remoteName,pin,start,end);
+    await transition(row,"SYNCING",{remoteId});
+  }catch(error){
+    if(error instanceof TuyaNotSent)await transition(row,"REVOKED",{pinCipher:null},"Creation was not sent; create a new code if needed.");
+    else await transition(row,"REVIEW",{},"Creation outcome is uncertain. Refresh instead of creating a duplicate.");
+  }
+  return bookingId;
+}
+
+async function syncOne(row: TuyaStayAccess, plan: AccessPlan | undefined, cfg: TuyaConfig, client: TuyaClient, now: Date, allPlans:Map<string,AccessPlan>) {
   if (row.deviceId !== cfg.deviceId) { await transition(row, "REVIEW", {}, "Configured lock changed; no remote action taken."); return; }
   if (row.status === "REVOKING") { await revokeLocked(row, client); return; }
+  if (row.pendingName) { await reconcilePendingEdit(row,client,allPlans); return; }
+  if (row.isStandalone) { await reconcileStandalone(row,client,now,allPlans); return; }
   if (!plan || !plan.ok) {
     await transition(row, "REVIEW", {}, plan?.ok === false ? plan.reason : "Booking is missing; review the linked access."); return;
   }
@@ -197,7 +275,7 @@ async function syncOne(row: TuyaStayAccess, plan: AccessPlan | undefined, cfg: T
     row = await transition(row, "SYNCING", { remoteId: idOf(matches[0]) });
   }
   const remoteList = await client.list();
-  if (remoteList.some(p => remoteOverlaps(p,start,end,row.remoteId,window.cleaningMinutes))) {
+  if (await guestRemoteConflict(remoteList,start,end,row.remoteId,window.cleaningMinutes,row.deviceId)) {
     await transition(row, "REVIEW", {}, "Another temporary lock code overlaps this window. Review in Tuya."); return;
   }
   if (!row.remoteId) {
@@ -284,7 +362,7 @@ export async function syncTuyaAccess() {
       if (row.status === "CONFIRMED" && plan?.ok && row.startAt && row.endAt && row.verifiedAt &&
           plan.window.start.getTime() === +row.startAt && plan.window.end.getTime() === +row.endAt &&
           (+row.startAt-Date.now()>24*HOUR || (Date.now()-+row.verifiedAt<6*HOUR && +row.verifiedAt>=+row.startAt-24*HOUR))) continue;
-      try { await syncOne(row,plan,cfg,client,new Date()); checked++; }
+      try { await syncOne(row,plan,cfg,client,new Date(),plans); checked++; }
       catch {
         const current = await prisma.tuyaStayAccess.findUnique({ where: { bookingId: row.bookingId } });
         if (current && !STOPPED.includes(current.status)) await transition(current,current.status === "REVOKING" ? "REVOKING" : current.pinCipher && !current.remoteId ? "REVIEW" : "CHECK_REQUIRED",{},"Tuya could not verify the operation. Retry or review in the app.");
@@ -301,16 +379,21 @@ export async function readTuyaAccess(): Promise<{ data: TuyaAccessData; passcode
   const data: TuyaAccessData = { ...summary, buffers:DEFAULT_ACCESS_BUFFERS, stays:{} };
   const passcodes: Record<string,string> = {};
   if (!tuyaInstalled()) return {data,passcodes};
-  const [rows, settings] = await Promise.all([prisma.tuyaStayAccess.findMany(), prisma.tuyaAccessSettings.findUnique({where:{id:"default"}})]);
+  const [rows, settings] = await Promise.all([prisma.tuyaStayAccess.findMany({where:{isStandalone:false}}), prisma.tuyaAccessSettings.findUnique({where:{id:"default"}})]);
   if (settings) data.buffers = { earlyMinutes:settings.earlyMinutes, lateMinutes:settings.lateMinutes, cleaningMinutes:settings.cleaningMinutes };
   const cfg = await getRuntimeTuyaConfig();
   for (const r of rows) {
+    if(r.isStandalone)continue;
     data.stays[r.bookingId] = { status:r.status, startAt:r.startAt?.toISOString()??null,endAt:r.endAt?.toISOString()??null,verifiedAt:r.verifiedAt?.toISOString()??null,earlyMinutes:r.earlyMinutes,lateMinutes:r.lateMinutes,reason:r.lastError, passwordName:r.remoteName, nominatedPasscode:null };
     const verified = r.status === "CONFIRMED" && !!r.verifiedAt;
-    const nominated = r.status === "SYNCING" && !!r.remoteId;
-    if (cfg && r.deviceId===cfg.deviceId && r.pinCipher && r.endAt && r.endAt > new Date() && (verified || nominated)) {
+    const editing = r.status === "EDIT_SYNCING" && !!r.remoteId;
+    const nominated = r.status === "SYNCING" && !!r.remoteId || editing;
+    const cipher=editing?r.pendingPinCipher:r.pinCipher;
+    const end=editing?r.pendingEndAt:r.endAt;
+    if(editing){data.stays[r.bookingId].status="SYNCING";data.stays[r.bookingId].passwordName=r.pendingName??r.remoteName;data.stays[r.bookingId].startAt=r.pendingStartAt?.toISOString()??null;data.stays[r.bookingId].endAt=end?.toISOString()??null;}
+    if (cfg && r.deviceId===cfg.deviceId && cipher && end && end > new Date() && (verified || nominated)) {
       try {
-        const code = openPin(r.pinCipher,cfg.pinKey,r.bookingId)+"#";
+        const code = openPin(cipher,cfg.pinKey,r.bookingId)+"#";
         if (verified) passcodes[r.bookingId] = code;
         else data.stays[r.bookingId].nominatedPasscode = code;
       }
@@ -330,7 +413,7 @@ export async function verifyManagedCodeForCopy(bookingId:string): Promise<boolea
       const plan=(await loadTuyaPlans()).get(bookingId);
       if(!plan?.ok || +row.startAt < +plan.window.start || +row.endAt!==+plan.window.end) throw new Error("Access window changed");
       const client=new TuyaClient(cfg);
-      if((await client.list()).some(p=>remoteOverlaps(p,row.startAt!,row.endAt!,row.remoteId,plan.window.cleaningMinutes))) throw new Error("Overlapping access");
+      if(await guestRemoteConflict(await client.list(),row.startAt!,row.endAt!,row.remoteId,plan.window.cleaningMinutes,row.deviceId)) throw new Error("Overlapping access");
       const remote=await client.get(row.remoteId);
       if(remoteMatches(remote,row)&&remoteConfirmed(remote,row.startAt,row.endAt)) {
         await prisma.tuyaStayAccess.update({where:{bookingId},data:{verifiedAt:new Date()}});
@@ -349,8 +432,8 @@ export async function acknowledgeManualRevocation(bookingId:string) {
     const row=await prisma.tuyaStayAccess.findUniqueOrThrow({where:{bookingId}});
     if(row.status!=="REVOKING"||row.deviceId!==cfg.deviceId)throw new ValidationError("No pending revocation for this lock.");
     const client=new TuyaClient(cfg);
-    const records=(await client.list()).filter(p=>p.name===row.remoteName || (!!row.remoteId && idOf(p)===row.remoteId));
+    const records=(await client.list()).filter(p=>p.name===row.remoteName || p.name===row.pendingName || (!!row.remoteId && idOf(p)===row.remoteId));
     if(records.some(p=>p.phase!==0))throw new ValidationError("Tuya still lists the credential as not deleted.");
-    await transition(row,"REVOKED",{pinCipher:null,verifiedAt:new Date()},"Owner confirmed removal in the lock app; no live matching Tuya record.");
+    await transition(row,"REVOKED",{pinCipher:null,verifiedAt:new Date(),...clearPending},"Owner confirmed removal in the lock app; no live matching Tuya record.");
   });
 }

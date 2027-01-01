@@ -19,12 +19,12 @@ vi.mock("../tuya-client",async importOriginal=>{
   const actual=await importOriginal<typeof import("../tuya-client")>();
   return {...actual,TuyaClient:vi.fn(function(){return mocks.remote;})};
 });
-import { enqueueTuyaAccess, guestPasswordName, readTuyaAccess, remoteConfirmed, remoteOverlaps, revokeBeforeBookingDelete, syncTuyaAccess, withTuyaLease } from "../data/tuya-lifecycle";
-import { getTuyaConfig, sealPin } from "../tuya-client";
+import { createStandaloneCredential, enqueueTuyaAccess, guestPasswordName, guestRemoteConflict, readTuyaAccess, reconcilePendingEdit, reconcileStandalone, revokeLocked, stagePasscodeEdit, remoteConfirmed, remoteOverlaps, revokeBeforeBookingDelete, syncTuyaAccess, withTuyaLease } from "../data/tuya-lifecycle";
+import { getTuyaConfig, openPin, sealPin, type TuyaClient } from "../tuya-client";
 
 const booking={id:"b1",guestName:"Sample Guest",source:"AIRBNB",contactInfo:"+63 917 123 4567",checkIn:new Date("2099-01-10"),checkOut:new Date("2099-01-12")};
 const start=new Date("2099-01-10T03:00:00Z"),end=new Date("2099-01-12T06:00:00Z");
-function base():TuyaStayAccess {return {bookingId:"b1",deviceId:"synthetic-lock",remoteName:"acs-test",remoteId:null,pinCipher:null,status:"QUEUED",startAt:null,endAt:null,earlyMinutes:null,lateMinutes:null,verifiedAt:null,lastError:null,createdAt:new Date(),updatedAt:new Date()};}
+function base():TuyaStayAccess {return {bookingId:"b1",isStandalone:false,pendingName:null,pendingPinCipher:null,pendingStartAt:null,pendingEndAt:null,deviceId:"synthetic-lock",remoteName:"acs-test",remoteId:null,pinCipher:null,status:"QUEUED",startAt:null,endAt:null,earlyMinutes:null,lateMinutes:null,verifiedAt:null,lastError:null,createdAt:new Date(),updatedAt:new Date()};}
 let row:TuyaStayAccess;
 function remote(phase=2){return {id:42,name:"acs-test",phase,effective_time:+start/1000,invalid_time:+end/1000};}
 beforeEach(()=>{
@@ -190,3 +190,64 @@ describe("Tuya booking lifecycle (mock lock; no network)",()=>{
     expect(remoteOverlaps(remote(),start,end,"other")).toBe(true);
   });
 });
+
+describe("standalone and edited door credentials",()=>{
+  const client=()=>mocks.remote as unknown as TuyaClient;
+  it("persists encrypted standalone creation intent before the lock write",async()=>{
+    mocks.remote.create.mockImplementationOnce(async(name,pin)=>{
+      expect(row.isStandalone).toBe(true);expect(row.status).toBe("CREATING");expect(row.remoteName).toBe(name);
+      expect(readPin(row.pinCipher!,row.bookingId)).toBe(pin);expect(row.pinCipher).not.toContain(pin);return "42";
+    });
+    const id=await createStandaloneCredential(getTuyaConfig()!,client(),"Cleaner","1234567",start,end);
+    expect(id).toMatch(/^standalone:/);expect(row.remoteId).toBe("42");expect(row.status).toBe("SYNCING");
+    mocks.remote.get.mockResolvedValue({...remote(),name:row.remoteName});
+    await reconcileStandalone(row,client(),new Date(),new Map());
+    expect(row.status).toBe("CONFIRMED");expect((await readTuyaAccess()).data.stays[id]).toBeUndefined();
+  });
+  it("does not recreate an uncertain standalone password",async()=>{
+    mocks.remote.create.mockRejectedValue(new Error("timeout"));
+    await createStandaloneCredential(getTuyaConfig()!,client(),"Cleaner","1234567",start,end);
+    expect(row.status).toBe("REVIEW");expect(row.pinCipher).toBeTruthy();
+    await reconcileStandalone(row,client(),new Date(),new Map());
+    expect(mocks.remote.create).toHaveBeenCalledOnce();expect(row.status).toBe("REVIEW");
+    mocks.remote.list.mockResolvedValue([{...remote(),name:row.remoteName}]);mocks.remote.get.mockResolvedValue({...remote(),name:row.remoteName});
+    await reconcileStandalone(row,client(),new Date(),new Map());expect(row.status).toBe("CONFIRMED");expect(row.remoteId).toBe("42");
+  });
+  it("stages a new revision and promotes only a verified exact remote edit",async()=>{
+    row={...row,status:"CONFIRMED",remoteId:"42",pinCipher:sealPin("1234567",getTuyaConfig()!.pinKey,"b1"),startAt:start,endAt:end,verifiedAt:new Date()};
+    mocks.remote.modify.mockImplementationOnce(async(id,name,pin)=>{
+      expect(id).toBe("42");expect(row.status).toBe("EDITING");expect(row.pendingName).toBe(name);expect(readPin(row.pendingPinCipher!,"b1")).toBe(pin);
+      mocks.remote.get.mockResolvedValue({...remote(1),name});return true;
+    });
+    await stagePasscodeEdit(row,client(),getTuyaConfig()!,"New guest label","7654321",start,end);
+    expect(row.status).toBe("EDIT_SYNCING");expect((await readTuyaAccess()).passcodes).toEqual({});expect((await readTuyaAccess()).data.stays.b1.nominatedPasscode).toBe("7654321#");
+    mocks.remote.get.mockResolvedValue({...remote(),name:row.pendingName});
+    await reconcilePendingEdit(row,client());expect(row.status).toBe("CONFIRMED");expect(row.pendingName).toBeNull();expect((await readTuyaAccess()).passcodes.b1).toBe("7654321#");
+    expect(mocks.remote.modify).toHaveBeenCalledOnce();
+  });
+  it("rejects edits when the exact remote validity window changed out of band",async()=>{
+    row={...row,status:"CONFIRMED",remoteId:"42",pinCipher:sealPin("1234567",getTuyaConfig()!.pinKey,"b1"),startAt:start,endAt:end};
+    mocks.remote.get.mockResolvedValue({...remote(),invalid_time:+end/1000+60});
+    await expect(stagePasscodeEdit(row,client(),getTuyaConfig()!,"Renamed","7654321",start,end)).rejects.toThrow(/could not be verified/);
+    expect(mocks.remote.modify).not.toHaveBeenCalled();expect(row.pendingName).toBeNull();
+  });
+  it("does not retry an ambiguous edit or expose a stale confirmed PIN",async()=>{
+    row={...row,status:"CONFIRMED",remoteId:"42",pinCipher:sealPin("1234567",getTuyaConfig()!.pinKey,"b1"),startAt:start,endAt:end};
+    mocks.remote.modify.mockRejectedValue(new Error("timeout"));
+    await stagePasscodeEdit(row,client(),getTuyaConfig()!,"Renamed","7654321",start,end);await reconcilePendingEdit(row,client());
+    expect(row.status).toBe("EDITING");expect(mocks.remote.modify).toHaveBeenCalledOnce();expect((await readTuyaAccess()).passcodes).toEqual({});
+  });
+  it("can revoke the exact pending revision without deleting its booking",async()=>{
+    row={...row,status:"EDITING",remoteId:"42",pinCipher:sealPin("1234567",getTuyaConfig()!.pinKey,"b1"),pendingName:"new-label",pendingPinCipher:sealPin("7654321",getTuyaConfig()!.pinKey,"b1"),startAt:start,endAt:end};
+    mocks.remote.get.mockResolvedValueOnce({...remote(),name:"new-label"}).mockResolvedValueOnce({...remote(0),name:"new-label"});
+    expect(await revokeLocked(row,client())).toBe(true);expect(row.status).toBe("REVOKED");expect(row.pendingName).toBeNull();expect(row.pinCipher).toBeNull();
+  });
+  it("allows known staff access in the turnaround interval but never during guest access",async()=>{
+    const adjacent={id:89,name:"cleaner",phase:2,effective_time:+end/1000,invalid_time:+end/1000+1800};
+    mocks.db.tuyaStayAccess.findMany.mockResolvedValue([{isStandalone:true,remoteId:"89",remoteName:"cleaner",pendingName:null}]);
+    expect(await guestRemoteConflict([adjacent],start,end,"42",60,"synthetic-lock")).toBe(false);
+    expect(await guestRemoteConflict([{...adjacent,effective_time:+end/1000-60}],start,end,"42",60,"synthetic-lock")).toBe(true);
+    expect(await guestRemoteConflict([{...adjacent,name:"unrecognized"}],start,end,"42",60,"synthetic-lock")).toBe(true);
+  });
+});
+function readPin(cipher:string,id:string){return openPin(cipher,getTuyaConfig()!.pinKey,id);}
