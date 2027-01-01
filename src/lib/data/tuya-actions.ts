@@ -33,7 +33,7 @@ export async function prepareTuyaPasscode(bookingId: string) {
 export async function setTuyaAccessOverride(bookingId:string, earlyTime:string|null, lateTime:string|null, confirmed:boolean) {
   await requireSiteAccess(); await requireConfigured();
   requireActiveAccessConfirmation(confirmed);
-  await withTuyaLease(async()=>{
+  const changed=await withTuyaLease(async()=>{
     // Resolve against live property times under the lease, never trust a
     // browser-calculated offset or a stale property configuration.
     const property=await prisma.homestaySettings.findUnique({where:{id:"default"},select:{checkInTime:true,checkOutTime:true}});
@@ -41,6 +41,7 @@ export async function setTuyaAccessOverride(bookingId:string, earlyTime:string|n
     const lateMinutes=accessOverrideMinutes(lateTime,property?.checkOutTime??"11:00 AM","late");
     const row=await prisma.tuyaStayAccess.findUniqueOrThrow({where:{bookingId}});
     if (row.isStandalone || row.pendingName || ["REVOKED","REVOKING","EXPIRED"].includes(row.status)) throw new ValidationError("Access is no longer editable.");
+    if(row.earlyMinutes===earlyMinutes&&row.lateMinutes===lateMinutes)return false;
     await invalidateTuyaWindows(prisma);
     await prisma.tuyaStayAccess.update({where:{bookingId},data:{earlyMinutes,lateMinutes}});
     try {
@@ -57,8 +58,9 @@ export async function setTuyaAccessOverride(bookingId:string, earlyTime:string|n
     }
     await invalidateTuyaWindows(prisma);
     await prisma.tuyaAccessEvent.create({data:{bookingId,action:"OVERRIDE_SAVED"}});
+    return true;
   });
-  requestTuyaSync();
+  if(changed)requestTuyaSync();
 }
 
 export async function setTuyaAccessDefaults(input:AccessBuffers,confirmed:boolean) {

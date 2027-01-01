@@ -237,7 +237,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             // happens to emit them in.
             const className = cn(
               "flex min-w-0 flex-col items-center gap-1 py-2.5 whitespace-nowrap font-medium",
-              item.href === "/door-access" ? "text-[11px]" : "text-xs",
+              item.href === "/door-access" ? "text-[10px] min-[360px]:text-[11px] tracking-tight" : "text-xs",
               selected ? "text-brand-700" : "text-slate-500",
             );
 

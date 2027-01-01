@@ -58,6 +58,21 @@ export function accessOverrideDay(time: string, standardTime: string, side: Over
   return absolute < 0 ? "Previous day" : absolute >= DAY_MINUTES ? "Following day" : "";
 }
 
+/** The editor displays the actual configured Manila time even when its
+ * underlying mode remains automatic. Only a deliberate edit becomes fixed. */
+export type AccessTimeDraft = {time:string;automatic:boolean};
+export function effectiveAccessTime(iso:string|null|undefined,standardTime:string):string {
+  if(iso){const instant=new Date(iso);if(Number.isFinite(+instant))return new Date(+instant+8*60*60_000).toISOString().slice(11,16);}
+  return parsePropertyTime(standardTime);
+}
+export function accessTimeDraft(actual:string|null|undefined,minutes:number|null|undefined,standardTime:string,side:OverrideSide):AccessTimeDraft {
+  return {time:minutes==null?effectiveAccessTime(actual,standardTime):accessOverrideTime(minutes,standardTime,side),automatic:minutes==null};
+}
+export function timeDraftOverride(draft:AccessTimeDraft,standardTime:string,side:OverrideSide):string|null {
+  if(draft.automatic)return null;
+  if(!draft.time)throw Error("Choose a time or use automatic timing.");
+  accessOverrideMinutes(draft.time,standardTime,side);return draft.time;
+}
 /** A same-day adjacent stay cancels the default buffer on that side. Explicit
  * overrides are allowed only if every neighboring guest gets a cleaning gap.
  * Unmanaged / calendar-only neighbors don't have a known code expiry: no
