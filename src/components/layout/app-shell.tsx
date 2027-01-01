@@ -126,17 +126,15 @@ export function AppShell({ children }: { children: ReactNode }) {
    *
    * A phone's tab bar can't grow to six without the cells getting narrow
    * enough that the longest label wraps, so rather than cramming every
-   * destination in, the two that don't need a permanent tab live behind one
-   * tap. Reconciliation still isn't a tab — §6.2 asked for a usability review
-   * before making it one, and a sheet is a way to reach it without promising
-   * it permanent space.
+   * destination in, Cleaning, optional Reconciliation and Settings live
+   * behind one tap. Door Access has a permanent tab for frequent guest use.
    */
   const overflowItems = [
+    ...NAV.filter(item => item.href === "/cleaning"),
     ...(reconciliationEnabled ? [RECONCILIATION_NAV] : []),
-    DOOR_NAV,
     SETTINGS_NAV,
   ];
-  const mobileNav = [...NAV, MORE_NAV];
+  const mobileNav = [...NAV.filter(item => item.href !== "/cleaning"), DOOR_NAV, MORE_NAV];
 
   // Reconciliation is a focused workspace, not another tab: §10.1 asks for the
   // standard bottom navigation to be hidden while it's active, because the
@@ -218,9 +216,8 @@ export function AppShell({ children }: { children: ReactNode }) {
       {/* Mobile bottom tabs. Sized generously so tappability matches app nav
           expectations — bumped from 11px text + 20px icons to 12px + 24px
           after the home-screen icon felt undersized next to the rest of an
-          app-style layout. Stays five cells wide at ~74px each, which still
-          leaves room for the longest label ("Cleaning", 8 chars) without wrap
-          on 320px-wide screens. Suppressed on the focused reconciliation
+          app-style layout. Stays five cells wide; Door Access uses a slightly
+          smaller non-wrapping label to fit a 320px phone. Suppressed on the focused reconciliation
           route, where the control sheet occupies the same space. */}
       {focused ? null : (
         <nav className="no-print fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 rounded-t-3xl bg-white pb-[env(safe-area-inset-bottom)] shadow-[0_-4px_20px_rgba(15,23,42,0.08)] lg:hidden">
@@ -239,7 +236,8 @@ export function AppShell({ children }: { children: ReactNode }) {
             // `text-brand-700` would leave the winner up to the order Tailwind
             // happens to emit them in.
             const className = cn(
-              "flex flex-col items-center gap-1 py-2.5 text-xs font-medium",
+              "flex min-w-0 flex-col items-center gap-1 py-2.5 whitespace-nowrap font-medium",
+              item.href === "/door-access" ? "text-[11px]" : "text-xs",
               selected ? "text-brand-700" : "text-slate-500",
             );
 
