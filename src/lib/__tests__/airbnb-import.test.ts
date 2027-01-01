@@ -48,6 +48,30 @@ describe("parseAirbnbCsv", () => {
     ]);
   });
 
+  it("derives only the last four digits from an optional Contact column", () => {
+    const { rows } = parseAirbnbCsv(`${HEADER},Contact\n${reservation()},+63 (917) 123-0042`);
+    expect(rows[0].passcodeSuffix).toBe("0042");
+    expect(JSON.stringify(rows)).not.toContain("917");
+    expect(rows[0]).not.toHaveProperty("contactInfo");
+  });
+
+  it("accepts a sanitized suffix column without a full phone number", () => {
+    const { rows } = parseAirbnbCsv(`${HEADER},Suggested passcode suffix\n${reservation()},0042`);
+    expect(rows[0].passcodeSuffix).toBe("0042");
+  });
+
+  it.each(["", "name@example.com", "***0042", "1234", "123-abc-4567"])("does not guess a suffix from %s", (contact) => {
+    const { rows } = parseAirbnbCsv(`${HEADER},Contact\n${reservation()},${contact}`);
+    expect(rows[0].passcodeSuffix).toBeUndefined();
+  });
+
+  it("leaves conflicting suggestions unset instead of choosing one", () => {
+    const { rows, problems } = parseAirbnbCsv(`${HEADER},Contact\n${reservation()},+639171230042\n${reservation()},+639171230043`);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].passcodeSuffix).toBeUndefined();
+    expect(problems.join(" ")).toMatch(/conflicting contact details/);
+  });
+
   it("sorts by check-in", () => {
     const { rows } = parseAirbnbCsv(
       csv(reservation({ code: "HMLATERRRR", start: "09/01/2026", end: "09/03/2026" }), reservation({ code: "HMEARLIERR", start: "01/01/2026", end: "01/03/2026" })),

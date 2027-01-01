@@ -25,6 +25,8 @@ export type ImportRow = {
   totalPayout: number;
   /** Airbnb "Service fee" — reference only, already inside the payout. */
   platformFee: number;
+  /** Only the last four digits; the guest phone number is never retained. */
+  passcodeSuffix?: string;
 };
 
 export type ParseResult = {
@@ -124,6 +126,14 @@ function amount(value: string): number {
 
 const cents = (n: number) => Math.round(n * 100) / 100;
 
+/** Accept a phone number (not an email, extension, masked value or short code). */
+export function extractPasscodeSuffix(contact: string): string | undefined {
+  const value = contact.trim();
+  if (!/^\+?[\d\s().-]+$/.test(value)) return undefined;
+  const digits = value.replace(/\D/g, "");
+  return digits.length >= 7 && digits.length <= 15 ? digits.slice(-4) : undefined;
+}
+
 export function parseAirbnbCsv(text: string): ParseResult {
   const table = parseCsv(text);
   if (table.length === 0) return { rows: [], problems: ["The file is empty."] };
@@ -143,6 +153,7 @@ export function parseAirbnbCsv(text: string): ParseResult {
 
   const byCode = new Map<string, ImportRow>();
   const problems: string[] = [];
+  const conflictingSuffixes = new Set<string>();
 
   for (const r of table.slice(1)) {
     if (col(r, "type").toLowerCase() !== "reservation") continue; // payouts, adjustments, taxes…
@@ -154,6 +165,12 @@ export function parseAirbnbCsv(text: string): ParseResult {
     const checkOut = parseAirbnbDate(col(r, "end date"));
     const paidOut = amount(col(r, "amount"));
     const fee = amount(col(r, "service fee"));
+    // A sanitized CSV can supply only the last four digits instead of Contact.
+    const sanitized = col(r, "suggested passcode suffix");
+    const fromContact = extractPasscodeSuffix(col(r, "contact"));
+    const suffix = /^\d{4}$/.test(sanitized) ? sanitized : fromContact;
+    const inconsistent = Boolean(fromContact && /^\d{4}$/.test(sanitized) && fromContact !== sanitized);
+    if (inconsistent) conflictingSuffixes.add(code);
 
     if (!code) problems.push(`${label}: no confirmation code — skipped.`);
     else if (!guest) problems.push(`${label}: no guest name — skipped.`);
@@ -172,6 +189,9 @@ export function parseAirbnbCsv(text: string): ParseResult {
         existing.platformFee = cents(existing.platformFee + fee);
         if (checkIn < existing.checkIn) existing.checkIn = checkIn;
         if (checkOut > existing.checkOut) existing.checkOut = checkOut;
+        if (existing.passcodeSuffix && suffix && existing.passcodeSuffix !== suffix) conflictingSuffixes.add(code);
+        if (!existing.passcodeSuffix && suffix) existing.passcodeSuffix = suffix;
+        if (conflictingSuffixes.has(code)) delete existing.passcodeSuffix;
         problems.push(`${label}: appears on more than one row — combined into one booking.`);
       } else {
         byCode.set(code, {
@@ -181,11 +201,19 @@ export function parseAirbnbCsv(text: string): ParseResult {
           checkOut,
           totalPayout: cents(paidOut),
           platformFee: cents(fee),
+          ...(!conflictingSuffixes.has(code) && suffix ? { passcodeSuffix: suffix } : {}),
         });
       }
     }
   }
 
+  for (const code of conflictingSuffixes) {
+    const row = byCode.get(code);
+    if (row) {
+      delete row.passcodeSuffix;
+      problems.push(`${row.guestName} (${code}): conflicting contact details — enter the door passcode manually.`);
+    }
+  }
   const rows = [...byCode.values()];
   rows.sort((a, b) => a.checkIn.localeCompare(b.checkIn));
   if (rows.length === 0 && problems.length === 0) {

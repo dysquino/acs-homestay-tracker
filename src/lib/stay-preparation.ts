@@ -24,6 +24,7 @@ export type GuestMessageTemplate = {
 
 export type StayPreparationData = {
   doorPasscodes: Record<string, string>;
+  suggestedPasscodeSuffixes: Record<string, string>;
   wifiName: string;
   wifiPassword: string;
   checkInTime: string;
@@ -62,7 +63,10 @@ export function messageVariables(
  * date, so reopening the same booking suggests the same code without storing
  * it until the owner explicitly saves it.
  */
-export function suggestDoorPasscode(booking: Booking): string {
+export function suggestDoorPasscode(booking: Booking, importedSuffix?: string): string {
+  // Airbnb suggestions need explicit review. If the export lacked Contact,
+  // leave the input empty rather than inventing an Airbnb guest code.
+  if (booking.source === "airbnb") return importedSuffix && /^\d{4}$/.test(importedSuffix) ? `000${importedSuffix}#` : "";
   const seed = `${booking.contactInfo.trim()}|${booking.checkIn}|${booking.id}`;
   let hash = 2166136261;
   for (let index = 0; index < seed.length; index += 1) {

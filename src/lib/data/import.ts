@@ -19,6 +19,7 @@ type ImportInstructionFields = {
   checkOut: string;
   totalPayout: number;
   platformFee: number;
+  passcodeSuffix?: string;
 };
 
 /** One row of a previewed Airbnb import, already turned into a decision. */
@@ -68,6 +69,10 @@ export async function importAirbnbBookings(
   const candidates = items.map((item) => {
     if (typeof item.confirmationCode !== "string" || !CODE.test(item.confirmationCode)) {
       throw new ValidationError("A row has an invalid confirmation code.");
+    }
+    if (item.passcodeSuffix !== undefined &&
+        (typeof item.passcodeSuffix !== "string" || !/^\d{4}$/.test(item.passcodeSuffix))) {
+      throw new ValidationError("A row has an invalid passcode suggestion.");
     }
     const paymentStatus: AirbnbImportPaymentStatus =
       item.action === "create" && (item.paymentStatus === "paid" || item.paymentStatus === "pending")
@@ -137,6 +142,17 @@ export async function importAirbnbBookings(
               paymentStatus: "PAID",
             },
           });
+          if (c.item.passcodeSuffix) {
+            await tx.stayPreparation.upsert({
+              where: { bookingId: existing.id },
+              create: { bookingId: existing.id, suggestedPasscodeSuffix: c.item.passcodeSuffix },
+              update: {},
+            });
+            await tx.stayPreparation.updateMany({
+              where: { bookingId: existing.id, doorPasscode: "", suggestedPasscodeSuffix: null },
+              data: { suggestedPasscodeSuffix: c.item.passcodeSuffix },
+            });
+          }
           updated++;
         } else {
           toCreate.push(c);
@@ -161,6 +177,12 @@ export async function importAirbnbBookings(
             confirmationCode: c.item.confirmationCode,
           })),
         });
+        const suffixes = new Map(toCreate.map((c) => [c.item.confirmationCode, c.item.passcodeSuffix]));
+        const suggestions = bookings.flatMap((b) => {
+          const suffix = b.confirmationCode ? suffixes.get(b.confirmationCode) : undefined;
+          return suffix ? [{ bookingId: b.id, suggestedPasscodeSuffix: suffix }] : [];
+        });
+        if (suggestions.length) await tx.stayPreparation.createMany({ data: suggestions });
         await tx.cleaningSchedule.createMany({
           data: bookings.map((b) =>
             cleaningToDb(newAirbnbCleaning(dateToISO(b.checkOut), b.id, actor.trim())),
