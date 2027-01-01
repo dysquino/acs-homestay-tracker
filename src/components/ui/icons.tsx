@@ -245,3 +245,7 @@ export function IdCardIcon(props: SVGProps<SVGSVGElement>) {
     </Icon>
   );
 }
+
+export function KeyIcon(props: SVGProps<SVGSVGElement>) {
+  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" {...props}><circle cx="8" cy="9" r="4"/><path d="M11 12l9 9m-4-4 2-2m-4 0 2-2"/></svg>;
+}

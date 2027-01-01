@@ -17,6 +17,7 @@ import {
   DotsIcon,
   DownloadIcon,
   HomeIcon,
+  KeyIcon,
   ReceiptIcon,
   SettingsIcon,
   SparklesIcon,
@@ -48,6 +49,8 @@ const NAV: NavItem[] = [
   { href: "/expenses", label: "Expenses", short: "Expenses", icon: ReceiptIcon },
   { href: "/cleaning", label: "Cleaning", short: "Cleaning", icon: SparklesIcon },
 ];
+
+const DOOR_NAV: NavItem = { href: "/door-access", label: "Door Access", short: "Door Access", icon: KeyIcon };
 
 const SETTINGS_NAV: NavItem = {
   href: "/payment-settings",
@@ -87,7 +90,7 @@ const MORE_NAV: NavItem = {
 /** Both bars, Settings pinned last. Reconciliation is desktop-only. */
 function buildNav(withReconciliation: boolean): NavItem[] {
   const middle = withReconciliation ? [...NAV, RECONCILIATION_NAV] : NAV;
-  return [...middle, SETTINGS_NAV];
+  return [...middle, DOOR_NAV, SETTINGS_NAV];
 }
 
 function isActive(pathname: string, href: string): boolean {
@@ -130,6 +133,7 @@ export function AppShell({ children }: { children: ReactNode }) {
    */
   const overflowItems = [
     ...(reconciliationEnabled ? [RECONCILIATION_NAV] : []),
+    DOOR_NAV,
     SETTINGS_NAV,
   ];
   const mobileNav = [...NAV, MORE_NAV];
