@@ -37,10 +37,11 @@ export type StayPreparationData = {
 
 export type MessageVariables = Record<MessageVariable, string>;
 
-/** Drafts may preview a nominated code, but clearly mark it as unverified.
- * The verified doorPasscodes map remains the only input for sending/copying. */
+/** Drafts may preview a nominated code without inserting admin warnings into
+ * guest-facing text. The UI shows pending warnings separately; the verified
+ * doorPasscodes map remains the only input for the verified copy action. */
 export function previewDoorPasscode(verified: string, nominated?: string | null): string {
-  return verified || (nominated ? `${nominated} (unverified - do not send yet)` : "");
+  return verified || nominated || "";
 }
 
 export function containsDoorPasscodeVariable(body: string): boolean {
