@@ -157,7 +157,7 @@ export function BookingTable({
             onOpen={() => setSelected(b)}
             title={b.guestName}
             subtitle={
-              <span className="flex items-center gap-1.5">
+              <span className="flex flex-wrap items-center gap-1.5">
                 <span
                   aria-hidden="true"
                   className={`h-2 w-2 shrink-0 rounded-full ${b.source === "airbnb" ? "bg-airbnb-600" : "bg-direct-600"}`}
@@ -165,6 +165,7 @@ export function BookingTable({
                 <span className="sr-only">{b.source === "airbnb" ? "Airbnb" : "Direct"}, </span>
                 {stayDates(b.checkIn, b.checkOut)} · {nightCount(b.checkIn, b.checkOut)} night
                 {nightCount(b.checkIn, b.checkOut) === 1 ? "" : "s"}
+                {b.contactInfo ? <span className="basis-full break-all text-slate-500">{b.contactInfo}</span> : null}
               </span>
             }
             amount={formatCurrency(bookingNetIncome(b))}
@@ -215,12 +216,12 @@ export function BookingTable({
             {paging.pageItems.map((b) => (
               <Tr key={b.id}>
                 <Td>
-                  <div className="flex max-w-sm items-baseline gap-2">
+                  <div className="flex max-w-sm flex-col gap-0.5">
                     <span className="shrink-0">
                       <RowTitle onOpen={() => setSelected(b)}>{b.guestName}</RowTitle>
                     </span>
                     {b.contactInfo || b.notes ? (
-                      <span className="hidden truncate text-xs text-slate-400 xl:inline" title={b.contactInfo || b.notes}>
+                      <span className="truncate text-xs text-slate-500" title={b.contactInfo || b.notes}>
                         {b.contactInfo || b.notes}
                       </span>
                     ) : null}
@@ -316,7 +317,7 @@ export function BookingTable({
                 ...(selected.platformFee
                   ? [{ label: "Airbnb service fee", value: `${formatCurrency(selected.platformFee)} (already deducted)` }]
                   : []),
-                ...(selected.contactInfo ? [{ label: "Contact", value: selected.contactInfo }] : []),
+                { label: "Contact", value: selected.contactInfo || <span className="text-slate-400">Not provided</span> },
                 { label: "Notes", value: selected.notes || <span className="text-slate-400">—</span> },
               ]
             : []

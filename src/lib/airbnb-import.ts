@@ -25,7 +25,9 @@ export type ImportRow = {
   totalPayout: number;
   /** Airbnb "Service fee" — reference only, already inside the payout. */
   platformFee: number;
-  /** Only the last four digits; the guest phone number is never retained. */
+  /** Valid guest phone from the optional Contact column. */
+  contactInfo?: string;
+  /** Last four digits, kept separately as an unconfirmed door-code suggestion. */
   passcodeSuffix?: string;
 };
 
@@ -126,12 +128,16 @@ function amount(value: string): number {
 
 const cents = (n: number) => Math.round(n * 100) / 100;
 
-/** Accept a phone number (not an email, extension, masked value or short code). */
-export function extractPasscodeSuffix(contact: string): string | undefined {
+/** Accept a phone number, not an email, extension, masked value or short code. */
+export function normalizeAirbnbContact(contact: string): string | undefined {
   const value = contact.trim();
   if (!/^\+?[\d\s().-]+$/.test(value)) return undefined;
   const digits = value.replace(/\D/g, "");
-  return digits.length >= 7 && digits.length <= 15 ? digits.slice(-4) : undefined;
+  return digits.length >= 7 && digits.length <= 15 ? (value.startsWith("+") ? "+" : "") + digits : undefined;
+}
+
+export function extractPasscodeSuffix(contact: string): string | undefined {
+  return normalizeAirbnbContact(contact)?.slice(-4);
 }
 
 export function parseAirbnbCsv(text: string): ParseResult {
@@ -167,7 +173,8 @@ export function parseAirbnbCsv(text: string): ParseResult {
     const fee = amount(col(r, "service fee"));
     // A sanitized CSV can supply only the last four digits instead of Contact.
     const sanitized = col(r, "suggested passcode suffix");
-    const fromContact = extractPasscodeSuffix(col(r, "contact"));
+    const contact = normalizeAirbnbContact(col(r, "contact"));
+    const fromContact = contact?.slice(-4);
     const suffix = /^\d{4}$/.test(sanitized) ? sanitized : fromContact;
     const inconsistent = Boolean(fromContact && /^\d{4}$/.test(sanitized) && fromContact !== sanitized);
     if (inconsistent) conflictingSuffixes.add(code);
@@ -189,9 +196,11 @@ export function parseAirbnbCsv(text: string): ParseResult {
         existing.platformFee = cents(existing.platformFee + fee);
         if (checkIn < existing.checkIn) existing.checkIn = checkIn;
         if (checkOut > existing.checkOut) existing.checkOut = checkOut;
+        if (existing.contactInfo && contact && existing.contactInfo !== contact) conflictingSuffixes.add(code);
+        if (!existing.contactInfo && contact) existing.contactInfo = contact;
         if (existing.passcodeSuffix && suffix && existing.passcodeSuffix !== suffix) conflictingSuffixes.add(code);
         if (!existing.passcodeSuffix && suffix) existing.passcodeSuffix = suffix;
-        if (conflictingSuffixes.has(code)) delete existing.passcodeSuffix;
+        if (conflictingSuffixes.has(code)) { delete existing.passcodeSuffix; delete existing.contactInfo; }
         problems.push(`${label}: appears on more than one row — combined into one booking.`);
       } else {
         byCode.set(code, {
@@ -202,6 +211,7 @@ export function parseAirbnbCsv(text: string): ParseResult {
           totalPayout: cents(paidOut),
           platformFee: cents(fee),
           ...(!conflictingSuffixes.has(code) && suffix ? { passcodeSuffix: suffix } : {}),
+          ...(!conflictingSuffixes.has(code) && contact ? { contactInfo: contact } : {}),
         });
       }
     }
@@ -211,7 +221,8 @@ export function parseAirbnbCsv(text: string): ParseResult {
     const row = byCode.get(code);
     if (row) {
       delete row.passcodeSuffix;
-      problems.push(`${row.guestName} (${code}): conflicting contact details — enter the door passcode manually.`);
+      delete row.contactInfo;
+      problems.push(`${row.guestName} (${code}): conflicting contact details — enter contact and door passcode manually.`);
     }
   }
   const rows = [...byCode.values()];
@@ -236,12 +247,19 @@ export type PlannedRow =
   | { row: ImportRow; action: "blocked"; conflicts: Booking[] };
 
 export function planImport(rows: ImportRow[], existing: Booking[]): PlannedRow[] {
-  const codes = new Set(existing.map((b) => b.confirmationCode).filter(Boolean));
+  const codes = new Map(existing.filter((b) => b.confirmationCode).map((b) => [b.confirmationCode, b]));
   // Rows planned as new so far, so two rows of the same file can't overlap either.
   const planned: Booking[] = [];
 
   return rows.map((row): PlannedRow => {
-    if (codes.has(row.confirmationCode)) return { row, action: "skip", conflicts: [] };
+    const linked = codes.get(row.confirmationCode);
+    if (linked) {
+      const sameStay = linked.source === "airbnb" && linked.checkIn === row.checkIn && linked.checkOut === row.checkOut;
+      if (sameStay && (linked.paymentStatus === "pending" || (!linked.contactInfo.trim() && row.contactInfo))) {
+        return { row, action: "update", bookingId: linked.id, existing: linked, conflicts: [] };
+      }
+      return { row, action: "skip", conflicts: [] };
+    }
 
     const match = existing.find(
       (b) =>
@@ -275,7 +293,7 @@ export function planImport(rows: ImportRow[], existing: Booking[]): PlannedRow[]
       cleaningFee: null,
       platformFee: row.platformFee,
       paymentStatus: "pending",
-      contactInfo: "",
+      contactInfo: row.contactInfo ?? "",
       notes: "",
       createdBy: "",
       confirmationCode: row.confirmationCode,

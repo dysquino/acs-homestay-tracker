@@ -82,13 +82,14 @@ export function AirbnbImportModal({ open, onClose }: { open: boolean; onClose: (
               totalPayout: p.row.totalPayout,
               platformFee: p.row.platformFee,
               passcodeSuffix: p.row.passcodeSuffix,
+              contactInfo: p.row.contactInfo,
+              paymentStatus: paymentStatuses[p.row.confirmationCode] ?? "pending",
             };
             return p.action === "update"
               ? { ...fields, action: "update", bookingId: p.bookingId }
               : {
                   ...fields,
                   action: "create",
-                  paymentStatus: paymentStatuses[p.row.confirmationCode] ?? "pending",
                 };
           }),
         );
@@ -252,10 +253,10 @@ function RulesNote() {
       </li>
       <li>
         Each <strong className="font-medium text-slate-800">new</strong> stay starts as Pending. Choose Paid in the
-        preview only when Airbnb has already paid it out. An unassigned, scheduled cleaning of {formatCurrency(DEFAULT_CLEANING_FEE)} is also created.
+        preview only when Airbnb has already sent the payout. Re-import a pending stay from the Paid export to update it without duplicating the booking. An unassigned, scheduled cleaning of {formatCurrency(DEFAULT_CLEANING_FEE)} is created only for new stays.
       </li>
       <li>Airbnb doesn&apos;t export guest counts, so new bookings start at 1 guest — edit them later.</li>
-      <li>Include Contact in the Airbnb export for an optional, editable door-code suggestion. Only the last four digits are retained; confirm the actual lock code in Prepare before using it.</li>
+      <li>Include Contact in the Airbnb export to save the guest phone in the private tracker and suggest a door code. Existing contact details are never overwritten. Confirm the actual lock code in Prepare before using it.</li>
     </ul>
   );
 }
@@ -288,6 +289,7 @@ function PreviewRow({
       </td>
       <td className="px-3 py-2 align-top font-medium text-slate-900">
         {row.guestName}
+        {row.contactInfo ? <span className="mt-1 block text-xs font-normal text-slate-600">{row.contactInfo}</span> : null}
         {row.passcodeSuffix && (p.action === "create" || p.action === "update") ? (
           <span className="mt-1 block text-xs font-normal text-slate-500">Passcode suggestion available</span>
         ) : null}
@@ -300,7 +302,7 @@ function PreviewRow({
         {formatCurrency(row.totalPayout)}
       </td>
       <td className="px-3 py-2 align-top">
-        {p.action === "create" ? (
+        {p.action === "create" || (p.action === "update" && p.existing.paymentStatus === "pending") ? (
           <Select
             value={paymentStatus}
             onChange={(event) => onPaymentStatusChange(event.target.value as AirbnbImportPaymentStatus)}
@@ -311,7 +313,7 @@ function PreviewRow({
             <option value="paid">Paid</option>
           </Select>
         ) : p.action === "update" ? (
-          <span className="whitespace-nowrap text-xs text-slate-500">Paid</span>
+          <span className="whitespace-nowrap text-xs capitalize text-slate-500">{p.existing.paymentStatus} (unchanged)</span>
         ) : (
           <span aria-hidden="true">—</span>
         )}
@@ -324,7 +326,10 @@ function PreviewRow({
           <span>
             <Badge tone="amber">Updates existing</Badge>
             <span className="mt-1 block text-slate-500">
-              payout {formatCurrency(p.existing.totalPayout)} → {formatCurrency(row.totalPayout)}
+              {!p.existing.confirmationCode || (p.existing.paymentStatus === "pending" && paymentStatus === "paid")
+                ? `payout ${formatCurrency(p.existing.totalPayout)} → ${formatCurrency(row.totalPayout)}`
+                : "Existing payout preserved"}
+              {row.contactInfo && !p.existing.contactInfo.trim() ? " · adds contact" : ""}
             </span>
           </span>
         ) : null}

@@ -45,6 +45,7 @@ type FormState = {
    */
   nightlyRate: string | null;
   cleaningFee: string | null;
+  contactInfo: string;
   notes: string;
 };
 
@@ -59,6 +60,7 @@ function initialState(booking: Booking | null): FormState {
       totalPayout: "",
       nightlyRate: null,
       cleaningFee: null,
+      contactInfo: "",
       notes: "",
     };
   }
@@ -71,6 +73,7 @@ function initialState(booking: Booking | null): FormState {
     totalPayout: String(booking.totalPayout),
     nightlyRate: null,
     cleaningFee: null,
+    contactInfo: booking.contactInfo,
     notes: booking.notes,
   };
 }
@@ -266,7 +269,7 @@ function BookingFields({
       // whatever the cache already holds, and a new booking starts pending
       // until its first payment is recorded.
       paymentStatus: booking?.paymentStatus ?? "pending",
-      contactInfo: booking?.contactInfo ?? "",
+      contactInfo: form.contactInfo.trim(),
       notes: form.notes.trim(),
       createdBy: booking?.createdBy ?? user?.name ?? "Unknown",
     };
@@ -476,6 +479,14 @@ function BookingFields({
             {formatCurrency(totalPayout)}.
           </p>
         ) : null}
+
+        <Field label="Contact number or email" className="sm:col-span-2">
+          {(id) => (
+            <Input id={id} value={form.contactInfo} maxLength={100}
+              onChange={(e) => set("contactInfo", e.target.value)}
+              placeholder="e.g. +63 900 000 0000" />
+          )}
+        </Field>
 
         <Field label="Notes" className="sm:col-span-2">
           {(id) => (
