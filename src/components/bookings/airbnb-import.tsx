@@ -72,6 +72,7 @@ export function AirbnbImportModal({ open, onClose }: { open: boolean; onClose: (
             checkOut: p.row.checkOut,
             totalPayout: p.row.totalPayout,
             platformFee: p.row.platformFee,
+            passcodeSuffix: p.row.passcodeSuffix,
           })),
         );
         setStage({ name: "done", result });
@@ -229,6 +230,7 @@ function RulesNote() {
         scheduled cleaning of {formatCurrency(DEFAULT_CLEANING_FEE)}. No cleaning expense is created until a cleaner is actually paid.
       </li>
       <li>Airbnb doesn&apos;t export guest counts, so new bookings start at 1 guest — edit them later.</li>
+      <li>Include Contact in the Airbnb export for an optional, editable door-code suggestion. Only the last four digits are retained; confirm the actual lock code in Prepare before using it.</li>
     </ul>
   );
 }
@@ -247,7 +249,12 @@ function PreviewRow({ p, checked, onToggle }: { p: PlannedRow; checked: boolean;
           className="h-4 w-4 rounded border-slate-300 text-brand-700 focus:ring-brand-600"
         />
       </td>
-      <td className="px-3 py-2 align-top font-medium text-slate-900">{row.guestName}</td>
+      <td className="px-3 py-2 align-top font-medium text-slate-900">
+        {row.guestName}
+        {row.passcodeSuffix && (p.action === "create" || p.action === "update") ? (
+          <span className="mt-1 block text-xs font-normal text-slate-500">Passcode suggestion available</span>
+        ) : null}
+      </td>
       <td className="px-3 py-2 align-top whitespace-nowrap">
         {formatDateRange(row.checkIn, row.checkOut)}{" "}
         <span className="text-xs text-slate-400">· {nightCount(row.checkIn, row.checkOut)}n</span>

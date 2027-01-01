@@ -31,6 +31,7 @@ import type { Booking } from "@/lib/types";
 
 const EMPTY: StayPreparationData = {
   doorPasscodes: {},
+  suggestedPasscodeSuffixes: {},
   wifiName: "",
   wifiPassword: "",
   checkInTime: "2:00 PM",
@@ -180,7 +181,8 @@ function StayPreparationModal({
   const { user } = useIdentity();
   const turnover = cleaning.find((item) => item.bookingId === booking.id);
   const savedPasscode = data.doorPasscodes[booking.id] ?? "";
-  const initialPasscode = savedPasscode || suggestDoorPasscode(booking);
+  const importedSuffix = data.suggestedPasscodeSuffixes[booking.id];
+  const initialPasscode = savedPasscode || suggestDoorPasscode(booking, importedSuffix);
   const [passcode, setPasscode] = useState(initialPasscode);
   const [cleaner, setCleaner] = useState(turnover?.cleanerName ?? "");
   const [drafts, setDrafts] = useState<Record<string, string>>(() => {
@@ -188,7 +190,7 @@ function StayPreparationModal({
       booking,
       data.wifiName,
       data.wifiPassword,
-      initialPasscode,
+      savedPasscode,
       data.checkInTime,
       data.checkOutTime,
       data.hostSignature,
@@ -206,6 +208,7 @@ function StayPreparationModal({
     try {
       await saveDoorPasscode(booking!.id, passcode);
       onPasscodeSaved(booking!.id, passcode.trim());
+      updateUneditedDrafts(passcode.trim());
     } catch {
       setError("Couldn’t save the passcode. Please try again.");
     } finally {
@@ -243,7 +246,7 @@ function StayPreparationModal({
       booking,
       data.wifiName,
       data.wifiPassword,
-      passcode,
+      savedPasscode,
       data.checkInTime,
       data.checkOutTime,
       data.hostSignature,
@@ -256,8 +259,7 @@ function StayPreparationModal({
     });
   }
 
-  function changePasscode(value: string) {
-    setPasscode(value);
+  function updateUneditedDrafts(value: string) {
     const variables = messageVariables(
       booking,
       data.wifiName,
@@ -291,10 +293,14 @@ function StayPreparationModal({
         <ChecklistSection number="1" title="Add the door passcode" complete={Boolean(data.doorPasscodes[booking.id]?.trim())}>
           <div className="flex flex-col gap-2 sm:flex-row">
             <div className="flex-1">
-              <Input value={passcode} onChange={(event) => changePasscode(event.target.value)} placeholder="Enter the passcode for this stay" autoComplete="off" />
+              <Input value={passcode} onChange={(event) => setPasscode(event.target.value)} placeholder="Enter the passcode for this stay" autoComplete="off" />
               {!savedPasscode ? (
                 <p className="mt-1 text-xs text-slate-500">
-                  Suggested from the guest contact and check-in date. Seven digits plus #.
+                  {booking.source === "airbnb"
+                    ? importedSuffix
+                      ? "Suggested from Airbnb contact. Confirm the actual seven-digit code in the lock app before saving; # is the keypad terminator."
+                      : "No Airbnb contact suggestion available. Enter the confirmed code manually."
+                    : "Suggested from the guest contact and check-in date. Confirm the actual code in the lock app before saving."}
                 </p>
               ) : null}
             </div>

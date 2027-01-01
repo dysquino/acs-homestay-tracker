@@ -157,12 +157,14 @@ model Booking {
 }
 
 /// Arrival details that vary per reservation. Kept separate from Booking so
-/// the core booking form and imports do not need to know about door codes.
+/// confirmed codes stay separate from an unconfirmed import suggestion.
 model StayPreparation {
-  bookingId    String   @id
-  booking      Booking  @relation(fields: [bookingId], references: [id], onDelete: Cascade)
-  doorPasscode String   @default("")
-  updatedAt    DateTime @updatedAt
+  bookingId               String   @id
+  booking                 Booking  @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  doorPasscode            String   @default("")
+  /// Derived from Airbnb Contact; never the full phone or a confirmed code.
+  suggestedPasscodeSuffix String?
+  updatedAt               DateTime @updatedAt
 }
 
 /// Property-wide values used when rendering guest message templates.

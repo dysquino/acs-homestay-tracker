@@ -239,6 +239,9 @@ export async function listStayPreparation(): Promise<StayPreparationData> {
     checkOutTime: settings.checkOutTime,
     hostSignature: settings.hostSignature,
     doorPasscodes: Object.fromEntries(preparations.map((item) => [item.bookingId, item.doorPasscode])),
+    suggestedPasscodeSuffixes: Object.fromEntries(preparations.flatMap((item) =>
+      item.suggestedPasscodeSuffix ? [[item.bookingId, item.suggestedPasscodeSuffix]] : [],
+    )),
     templates: templates.map(templateFromDb),
   };
 }
