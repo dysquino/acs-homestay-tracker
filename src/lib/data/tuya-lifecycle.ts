@@ -195,7 +195,7 @@ export async function reconcilePendingEdit(row:TuyaStayAccess,client:TuyaClient,
 export async function stagePasscodeEdit(row:TuyaStayAccess,client:TuyaClient,cfg:TuyaConfig,name:string,pin:string,start:Date,end:Date) {
   if(row.pendingName||!row.remoteId||["REVOKED","EXPIRED","REVOKING"].includes(row.status))throw new ValidationError("This credential cannot be edited until its current operation is resolved.");
   const remote=await client.get(row.remoteId);
-  if(!remoteMatches(remote,row)||remote.phase===0||remote.phase===3)throw new ValidationError("The exact lock record could not be verified.");
+  if(!remoteMatches(remote,row)||![1,2].includes(remote.phase??-1)||[3,4,5,6].includes(remote.delivery_status??0)||!row.startAt||!row.endAt||remote.effective_time!==Math.floor(+row.startAt/1000)||remote.invalid_time!==Math.floor(+row.endAt/1000))throw new ValidationError("The exact current lock credential and validity window could not be verified. Refresh before editing.");
   const pendingName=guestPasswordName(name,`${row.bookingId}:${randomUUID()}`);
   row=await transition(row,"EDITING",{pendingName,pendingPinCipher:sealPin(pin,cfg.pinKey,row.bookingId),pendingStartAt:start,pendingEndAt:end});
   try {

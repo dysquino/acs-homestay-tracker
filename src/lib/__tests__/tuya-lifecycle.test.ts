@@ -225,6 +225,12 @@ describe("standalone and edited door credentials",()=>{
     await reconcilePendingEdit(row,client());expect(row.status).toBe("CONFIRMED");expect(row.pendingName).toBeNull();expect((await readTuyaAccess()).passcodes.b1).toBe("7654321#");
     expect(mocks.remote.modify).toHaveBeenCalledOnce();
   });
+  it("rejects edits when the exact remote validity window changed out of band",async()=>{
+    row={...row,status:"CONFIRMED",remoteId:"42",pinCipher:sealPin("1234567",getTuyaConfig()!.pinKey,"b1"),startAt:start,endAt:end};
+    mocks.remote.get.mockResolvedValue({...remote(),invalid_time:+end/1000+60});
+    await expect(stagePasscodeEdit(row,client(),getTuyaConfig()!,"Renamed","7654321",start,end)).rejects.toThrow(/could not be verified/);
+    expect(mocks.remote.modify).not.toHaveBeenCalled();expect(row.pendingName).toBeNull();
+  });
   it("does not retry an ambiguous edit or expose a stale confirmed PIN",async()=>{
     row={...row,status:"CONFIRMED",remoteId:"42",pinCipher:sealPin("1234567",getTuyaConfig()!.pinKey,"b1"),startAt:start,endAt:end};
     mocks.remote.modify.mockRejectedValue(new Error("timeout"));
