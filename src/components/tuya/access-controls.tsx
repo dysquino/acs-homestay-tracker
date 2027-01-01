@@ -35,6 +35,7 @@ export function TuyaStayControls({bookingId,data,code,refresh}:{bookingId:string
       <span className={`rounded-full px-2 py-1 text-xs ${code&&access?.status==="CONFIRMED"?"bg-emerald-50 text-emerald-800":"bg-amber-50 text-amber-800"}`}>{accessStatusLabel(access)}</span>
     </div>
     {!data.configured ? <p className="text-xs text-slate-500">Tuya access is disabled or not configured. No new passwords will be created.</p> : null}
+    {access?.passwordName?<p className="text-xs text-slate-600 break-words">Tuya password name: <span className="font-medium">{access.passwordName}</span></p>:null}
     {access?.startAt&&access.endAt ? <dl className="grid gap-1 text-xs text-slate-700">
       <div><dt className="inline font-medium">Valid from: </dt><dd className="inline">{formatAccessTime(access.startAt)}</dd></div>
       <div><dt className="inline font-medium">Expires: </dt><dd className="inline">{formatAccessTime(access.endAt)} (Manila time)</dd></div>
@@ -44,7 +45,9 @@ export function TuyaStayControls({bookingId,data,code,refresh}:{bookingId:string
     {access ? (code ? <div>
       <p className="text-xs text-slate-500">Verified guest passcode</p>
       <p className="mt-1 font-mono text-lg tracking-wider text-slate-900">{code}</p>
-    </div>:<p className="text-xs text-slate-500">No verified code. Do not send arrival access instructions yet.</p>):<p className="text-xs text-slate-500">New approved/imported stays queue automatically. Existing stays require explicit creation; manually saved codes are not replaced.</p>}
+    </div>:<div className="space-y-1">
+      {access.nominatedPasscode?<div className="rounded-md border border-amber-200 bg-amber-50 p-2"><p className="text-xs font-semibold text-amber-900">Nominated passcode (unverified)</p><p className="mt-1 font-mono text-lg tracking-wider text-slate-900">{access.nominatedPasscode}</p></div>:null}
+      <p className="text-xs text-slate-500">No verified code. Do not send arrival access instructions yet.</p></div>):<p className="text-xs text-slate-500">New approved/imported stays queue automatically. Existing stays require explicit creation; manually saved codes are not replaced.</p>}
     {data.configured&&!locked?<>
       {access?<div className="grid gap-2 sm:grid-cols-2">
         <label className="space-y-1 text-xs font-medium text-slate-700">Early access override (minutes)

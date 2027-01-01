@@ -19,10 +19,10 @@ vi.mock("../tuya-client",async importOriginal=>{
   const actual=await importOriginal<typeof import("../tuya-client")>();
   return {...actual,TuyaClient:vi.fn(function(){return mocks.remote;})};
 });
-import { enqueueTuyaAccess, readTuyaAccess, remoteConfirmed, remoteOverlaps, revokeBeforeBookingDelete, syncTuyaAccess, withTuyaLease } from "../data/tuya-lifecycle";
+import { enqueueTuyaAccess, guestPasswordName, readTuyaAccess, remoteConfirmed, remoteOverlaps, revokeBeforeBookingDelete, syncTuyaAccess, withTuyaLease } from "../data/tuya-lifecycle";
 import { getTuyaConfig, sealPin } from "../tuya-client";
 
-const booking={id:"b1",checkIn:new Date("2099-01-10"),checkOut:new Date("2099-01-12")};
+const booking={id:"b1",guestName:"Sample Guest",checkIn:new Date("2099-01-10"),checkOut:new Date("2099-01-12")};
 const start=new Date("2099-01-10T03:00:00Z"),end=new Date("2099-01-12T06:00:00Z");
 function base():TuyaStayAccess {return {bookingId:"b1",deviceId:"synthetic-lock",remoteName:"acs-test",remoteId:null,pinCipher:null,status:"QUEUED",startAt:null,endAt:null,earlyMinutes:null,lateMinutes:null,verifiedAt:null,lastError:null,createdAt:new Date(),updatedAt:new Date()};}
 let row:TuyaStayAccess;
@@ -59,7 +59,7 @@ describe("Tuya booking lifecycle (mock lock; no network)",()=>{
   it("queues only new confirmed bookings, does not replace manually saved codes, and does not require payout",async()=>{
     mocks.db.tuyaStayAccess.findUnique.mockResolvedValue(null);
     await enqueueTuyaAccess(mocks.db as never,booking);
-    expect(mocks.db.tuyaStayAccess.create).toHaveBeenCalledWith({data:expect.objectContaining({bookingId:"b1",deviceId:"synthetic-lock"})});
+    expect(mocks.db.tuyaStayAccess.create).toHaveBeenCalledWith({data:expect.objectContaining({bookingId:"b1",deviceId:"synthetic-lock",remoteName:guestPasswordName(booking.guestName,booking.id)})});
     mocks.db.stayPreparation.findUnique.mockResolvedValue({doorPasscode:"manual"});
     mocks.db.tuyaStayAccess.create.mockClear();
     await enqueueTuyaAccess(mocks.db as never,booking);
@@ -76,15 +76,32 @@ describe("Tuya booking lifecycle (mock lock; no network)",()=>{
     await syncTuyaAccess();
     expect(mocks.remote.create).toHaveBeenCalledOnce();
   });
-  it("does not expose a queued or undelivered PIN",async()=>{
+  it("shows a nominated PIN to admins while keeping it out of verified guest messages",async()=>{
+    expect((await readTuyaAccess()).data.stays.b1.nominatedPasscode).toBeNull();
     mocks.remote.get.mockResolvedValue(remote(1));
     await syncTuyaAccess();
-    expect(row.status).toBe("SYNCING");expect((await readTuyaAccess()).passcodes).toEqual({});
+    expect(row.status).toBe("SYNCING");
+    const pending=await readTuyaAccess();
+    expect(pending.passcodes).toEqual({});
+    expect(pending.data.stays.b1.nominatedPasscode).toBe(mocks.remote.create.mock.calls[0][1]+"#");
+    expect(pending.data.stays.b1.passwordName).toBe("acs-test");
+    expect(JSON.stringify(pending.data)).not.toContain(row.pinCipher);
+    mocks.remote.get.mockResolvedValue(remote());
+    await syncTuyaAccess();
+    const verified=await readTuyaAccess();
+    expect(verified.passcodes.b1).toBe(pending.data.stays.b1.nominatedPasscode);
+    expect(verified.data.stays.b1.nominatedPasscode).toBeNull();
+  });
+  it("uses a guest-readable label with a stable unique booking suffix",()=>{
+    expect(guestPasswordName("Sample Guest","b1")).toMatch(/^Sample Guest-[0-9a-f]{16}$/);
+    expect(guestPasswordName("  Sample\n Guest  ","b1")).toBe(guestPasswordName("Sample Guest","b1"));
+    expect(guestPasswordName("Sample Guest","b1")).not.toBe(guestPasswordName("Sample Guest","b2"));
   });
   it("recovers an ambiguous create by opaque name and exact window without submitting a second creation",async()=>{
     mocks.remote.create.mockRejectedValue(new Error("timeout"));
     await syncTuyaAccess();
     expect(row.status).toBe("REVIEW");expect(row.pinCipher).toBeTruthy();
+    expect((await readTuyaAccess()).data.stays.b1.nominatedPasscode).toBeNull();
     mocks.remote.list.mockResolvedValue([remote()]);
     await syncTuyaAccess();
     expect(row.remoteId).toBe("42");expect(row.status).toBe("CONFIRMED");expect(mocks.remote.create).toHaveBeenCalledOnce();
@@ -115,6 +132,7 @@ describe("Tuya booking lifecycle (mock lock; no network)",()=>{
     row={...row,status:"CONFIRMED",remoteId:"42",pinCipher:sealPin("7654321",getTuyaConfig()!.pinKey,"b1"),startAt:start,endAt:end,verifiedAt:new Date()};
     vi.stubEnv("TUYA_LOCK_ENABLED","false");
     expect((await readTuyaAccess()).passcodes).toEqual({});
+    expect((await readTuyaAccess()).data.stays.b1.nominatedPasscode).toBeNull();
     // Revocation is not silently bypassed when the write switch is off.
     await expect(revokeBeforeBookingDelete("b1")).rejects.toThrow(/not deleted/);
     expect(mocks.remote.revoke).not.toHaveBeenCalled();

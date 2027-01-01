@@ -21,6 +21,8 @@ import { useIdentity } from "@/lib/identity";
 import { knownCleaners } from "@/lib/selectors";
 import {
   messageVariables,
+  previewDoorPasscode,
+  containsDoorPasscodeVariable,
   renderGuestMessage,
   suggestDoorPasscode,
   type GuestMessageTemplate,
@@ -188,6 +190,7 @@ function StayPreparationModal({
   const turnover = cleaning.find((item) => item.bookingId === booking.id);
   const savedPasscode = data.doorPasscodes[booking.id] ?? "";
   const managedAccess = data.tuya?.stays[booking.id];
+  const previewPasscode = previewDoorPasscode(savedPasscode, managedAccess?.nominatedPasscode);
   const importedSuffix = data.suggestedPasscodeSuffixes[booking.id];
   const initialPasscode = savedPasscode || (managedAccess ? "" : suggestDoorPasscode(booking, importedSuffix));
   const [passcode, setPasscode] = useState(initialPasscode);
@@ -201,7 +204,7 @@ function StayPreparationModal({
       booking,
       data.wifiName,
       data.wifiPassword,
-      savedPasscode,
+      previewPasscode,
       effectiveCheckIn,
       effectiveCheckOut,
       data.hostSignature,
@@ -257,7 +260,7 @@ function StayPreparationModal({
       booking,
       data.wifiName,
       data.wifiPassword,
-      savedPasscode,
+      previewPasscode,
       effectiveCheckIn,
       effectiveCheckOut,
       data.hostSignature,
@@ -291,7 +294,8 @@ function StayPreparationModal({
   async function copyMessage(templateId: string) {
     try {
       const template = data.templates.find(t=>t.id===templateId);
-      if (managedAccess && /\{\{\s*door_passcode\s*\}\}/i.test(template?.body ?? "")) {
+      if (managedAccess && containsDoorPasscodeVariable(template?.body ?? "")) {
+        if (!savedPasscode) {setError("The nominated code is not verified. Do not send this draft yet.");return;}
         if (!await verifyTuyaCodeForMessage(booking.id)) {setError("The lock could not verify this passcode. Refresh status before sharing.");return;}
         const latest = await listStayPreparation();
         const fresh = latest.tuya?.stays[booking.id];
@@ -343,12 +347,13 @@ function StayPreparationModal({
                     <p className="text-xs font-semibold text-slate-800">{template.name}</p>
                     <button type="button" onClick={() => refreshDraft(template)} className="text-xs font-medium text-brand-700 hover:underline">Refresh variables</button>
                   </div>
+                  {managedAccess && !savedPasscode && containsDoorPasscodeVariable(template.body) ? <p role="status" className="mb-2 rounded-md bg-amber-50 p-2 text-xs text-amber-900">Draft preview only. Wait for the lock to verify the code before sending these instructions.</p> : null}
                   <Textarea rows={5} value={drafts[template.id] ?? ""} onChange={(event) => {
                     setDrafts((current) => ({ ...current, [template.id]: event.target.value }));
                     setEditedDrafts((current) => new Set(current).add(template.id));
                   }} />
                   <div className="mt-2 flex justify-end">
-                    <Button size="sm" variant="primary" disabled={!!managedAccess && !savedPasscode && /\{\{\s*door_passcode\s*\}\}/i.test(template.body)} onClick={() => void copyMessage(template.id)}>
+                    <Button size="sm" variant="primary" disabled={!!managedAccess && !savedPasscode && containsDoorPasscodeVariable(template.body)} onClick={() => void copyMessage(template.id)}>
                       {copied === template.id ? <CheckIcon className="h-3.5 w-3.5" /> : <CopyIcon className="h-3.5 w-3.5" />}
                       {copied === template.id ? "Copied" : "Copy message"}
                     </Button>

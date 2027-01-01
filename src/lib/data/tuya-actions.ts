@@ -17,7 +17,7 @@ export async function prepareTuyaPasscode(bookingId: string) {
   await requireSiteAccess(); await requireConfigured();
   await withTuyaLease(async () => {
     await prisma.$transaction(async tx => {
-      const booking = await tx.booking.findUniqueOrThrow({where:{id:bookingId},select:{id:true,checkOut:true}});
+      const booking = await tx.booking.findUniqueOrThrow({where:{id:bookingId},select:{id:true,checkOut:true,guestName:true}});
       const saved = await tx.stayPreparation.findUnique({where:{bookingId},select:{doorPasscode:true}});
       if (saved?.doorPasscode.trim()) throw new ValidationError("This stay has a manually confirmed passcode. Keep it or review it in Tuya; it will not be replaced.");
       await enqueueTuyaAccess(tx,booking,true);

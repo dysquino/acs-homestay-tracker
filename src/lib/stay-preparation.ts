@@ -37,6 +37,16 @@ export type StayPreparationData = {
 
 export type MessageVariables = Record<MessageVariable, string>;
 
+/** Drafts may preview a nominated code, but clearly mark it as unverified.
+ * The verified doorPasscodes map remains the only input for sending/copying. */
+export function previewDoorPasscode(verified: string, nominated?: string | null): string {
+  return verified || (nominated ? `${nominated} (unverified - do not send yet)` : "");
+}
+
+export function containsDoorPasscodeVariable(body: string): boolean {
+  return /\{\{\s*door_passcode\s*\}\}/i.test(body);
+}
+
 export function messageVariables(
   booking: Booking,
   wifiName: string,
