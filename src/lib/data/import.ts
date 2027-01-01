@@ -1,8 +1,8 @@
 "use server";
 
-import { newAirbnbCleaning } from "@/lib/airbnb-import";
+import { extractPasscodeSuffix, normalizeAirbnbContact, newAirbnbCleaning } from "@/lib/airbnb-import";
 import { prisma } from "@/lib/prisma";
-import type { BookingInput } from "@/lib/types";
+import type { BookingInput, PaymentStatus } from "@/lib/types";
 import { ValidationError, validateBooking } from "@/lib/validation";
 
 import { requireSiteAccess } from "./access";
@@ -10,11 +10,9 @@ import { bookingToDb, cleaningToDb, dateToISO, isoToDate } from "./mappers";
 import { assertNoOverlap } from "./overlap";
 import { rangesOverlap } from "@/lib/dates";
 
-/** One row of a previewed Airbnb import, already turned into a decision. */
-export type ImportInstruction = {
-  action: "create" | "update";
-  /** For "update": the hand-entered booking to link and correct. */
-  bookingId?: string;
+export type AirbnbImportPaymentStatus = Extract<PaymentStatus, "paid" | "pending">;
+
+type ImportInstructionFields = {
   confirmationCode: string;
   guestName: string;
   checkIn: string;
@@ -22,7 +20,17 @@ export type ImportInstruction = {
   totalPayout: number;
   platformFee: number;
   passcodeSuffix?: string;
+  contactInfo?: string;
+  paymentStatus: AirbnbImportPaymentStatus;
 };
+
+/** One row of a previewed Airbnb import, already turned into a decision. */
+export type ImportInstruction = ImportInstructionFields &
+  (
+    | { action: "create" }
+    /** For "update": the hand-entered booking to link and correct. */
+    | { action: "update"; bookingId: string }
+  );
 
 export type AirbnbImportStatus = {
   importedAt: string;
@@ -40,9 +48,10 @@ const CODE = /^[A-Za-z0-9]{6,32}$/;
 /**
  * Applies a previewed Airbnb import in ONE transaction — all rows or none.
  *
- * - create: a Paid Airbnb booking, plus an unassigned, scheduled, unpaid
- *   turnover cleaning at the fixed cleaning fee. A finished stay does not
- *   prove that cleaning happened or that a cleaner was paid.
+ * - create: an Airbnb booking with the payment status selected in the preview,
+ *   plus an unassigned, scheduled, unpaid turnover cleaning at the fixed
+ *   cleaning fee. A finished stay does not prove that cleaning happened or
+ *   that a cleaner was paid.
  * - update: a hand-entered booking with the same guest and dates gets the
  *   confirmation code and the corrected payout; nothing else is touched.
  * - a confirmation code that already exists is skipped, so importing the same
@@ -67,6 +76,18 @@ export async function importAirbnbBookings(
         (typeof item.passcodeSuffix !== "string" || !/^\d{4}$/.test(item.passcodeSuffix))) {
       throw new ValidationError("A row has an invalid passcode suggestion.");
     }
+    if (item.paymentStatus !== "paid" && item.paymentStatus !== "pending") {
+      throw new ValidationError("A row has an invalid payment status.");
+    }
+    const contactInfo = item.contactInfo === undefined ? "" :
+      typeof item.contactInfo === "string" ? normalizeAirbnbContact(item.contactInfo) : undefined;
+    if (contactInfo === undefined) throw new ValidationError("A row has invalid contact information.");
+    const contactSuffix = extractPasscodeSuffix(contactInfo);
+    if (contactSuffix && item.passcodeSuffix && contactSuffix !== item.passcodeSuffix) {
+      throw new ValidationError("A row has conflicting contact details.");
+    }
+    const suffix = item.passcodeSuffix ?? contactSuffix;
+    const paymentStatus = item.paymentStatus;
     const input: BookingInput = {
       guestName: item.guestName,
       source: "airbnb",
@@ -79,13 +100,13 @@ export async function importAirbnbBookings(
       nightlyRate: null,
       cleaningFee: null,
       platformFee: item.platformFee,
-      paymentStatus: "paid",
-      contactInfo: "",
+      paymentStatus,
+      contactInfo,
       notes: "",
       createdBy: actor.trim(),
     };
     validateBooking(input);
-    return { item, input };
+    return { item: { ...item, passcodeSuffix: suffix }, input };
   });
 
   const codes = candidates.map((c) => c.item.confirmationCode);
@@ -95,13 +116,13 @@ export async function importAirbnbBookings(
 
   return prisma.$transaction(
     async (tx) => {
-      const already = new Set(
+      const already = new Map(
         (
           await tx.booking.findMany({
             where: { confirmationCode: { in: codes } },
-            select: { confirmationCode: true },
+            select: { confirmationCode: true, id: true },
           })
-        ).map((b) => b.confirmationCode),
+        ).map((b) => [b.confirmationCode, b.id]),
       );
 
       let skipped = 0;
@@ -109,37 +130,53 @@ export async function importAirbnbBookings(
       const toCreate: typeof candidates = [];
 
       for (const c of candidates) {
-        if (already.has(c.item.confirmationCode)) {
-          skipped++;
-        } else if (c.item.action === "update") {
+        if (c.item.action === "update") {
           const existing = c.item.bookingId
             ? await tx.booking.findUnique({ where: { id: c.item.bookingId } })
             : null;
-          if (!existing || existing.confirmationCode) {
+          if (!existing || (existing.confirmationCode && existing.confirmationCode !== c.item.confirmationCode) ||
+              (already.has(c.item.confirmationCode) && already.get(c.item.confirmationCode) !== existing.id) ||
+              dateToISO(existing.checkIn) !== c.input.checkIn || dateToISO(existing.checkOut) !== c.input.checkOut ||
+              (existing.confirmationCode ? existing.source !== "AIRBNB" :
+                existing.guestName.trim().toLowerCase() !== c.input.guestName.trim().toLowerCase())) {
             throw new ValidationError(`Can't link ${c.item.guestName}: that booking changed. Reload and try again.`);
           }
-          await tx.booking.update({
-            where: { id: existing.id },
-            data: {
-              confirmationCode: c.item.confirmationCode,
-              source: "AIRBNB",
-              totalPayout: c.input.totalPayout,
-              platformFee: c.input.platformFee,
-              paymentStatus: "PAID",
-            },
-          });
-          if (c.item.passcodeSuffix) {
-            await tx.stayPreparation.upsert({
-              where: { bookingId: existing.id },
-              create: { bookingId: existing.id, suggestedPasscodeSuffix: c.item.passcodeSuffix },
-              update: {},
+          const linking = !existing.confirmationCode;
+          const paidNow = c.input.paymentStatus === "paid" && existing.paymentStatus === "PENDING";
+          const contact = !existing.contactInfo.trim() && c.input.contactInfo ? c.input.contactInfo : undefined;
+          // A re-import can fill missing contact or promote a pending payout,
+          // but never downgrade paid, replace an edited contact, or create a receipt.
+          if (linking || paidNow || contact) {
+            await tx.booking.update({
+              where: { id: existing.id },
+              data: {
+                ...(linking ? { confirmationCode: c.item.confirmationCode, source: "AIRBNB" as const } : {}),
+                ...(linking || paidNow ? { totalPayout: c.input.totalPayout, platformFee: c.input.platformFee } : {}),
+                ...(paidNow ? { paymentStatus: "PAID" as const } : {}),
+                ...(contact ? { contactInfo: contact } : {}),
+              },
             });
-            await tx.stayPreparation.updateMany({
-              where: { bookingId: existing.id, doorPasscode: "", suggestedPasscodeSuffix: null },
-              data: { suggestedPasscodeSuffix: c.item.passcodeSuffix },
-            });
+            const existingContact = existing.contactInfo.trim();
+            const agrees = !existingContact || (c.input.contactInfo
+              ? normalizeAirbnbContact(existingContact) === c.input.contactInfo
+              : extractPasscodeSuffix(existingContact) === c.item.passcodeSuffix);
+            if (c.item.passcodeSuffix && agrees) {
+              await tx.stayPreparation.upsert({
+                where: { bookingId: existing.id },
+                create: { bookingId: existing.id, suggestedPasscodeSuffix: c.item.passcodeSuffix },
+                update: {},
+              });
+              await tx.stayPreparation.updateMany({
+                where: { bookingId: existing.id, doorPasscode: "", suggestedPasscodeSuffix: null },
+                data: { suggestedPasscodeSuffix: c.item.passcodeSuffix },
+              });
+            }
+            updated++;
+          } else {
+            skipped++;
           }
-          updated++;
+        } else if (already.has(c.item.confirmationCode)) {
+          skipped++;
         } else {
           toCreate.push(c);
         }

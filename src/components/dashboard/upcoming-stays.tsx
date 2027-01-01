@@ -115,6 +115,7 @@ export function UpcomingStays() {
                   <div className="min-w-44 flex-1">
                     <p className="text-sm font-medium text-slate-900">{booking.guestName}</p>
                     <p className="mt-0.5 text-xs text-slate-500">{formatDateRange(booking.checkIn, booking.checkOut)}</p>
+                    {booking.contactInfo ? <p className="mt-0.5 break-all text-xs text-slate-500">{booking.contactInfo}</p> : null}
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5 text-xs">
                     <StatusPill complete={hasPasscode} label={hasPasscode ? "Passcode added" : "Needs passcode"} />

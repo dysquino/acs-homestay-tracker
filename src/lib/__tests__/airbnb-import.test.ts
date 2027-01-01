@@ -48,11 +48,10 @@ describe("parseAirbnbCsv", () => {
     ]);
   });
 
-  it("derives only the last four digits from an optional Contact column", () => {
+  it("stores the normalized phone and derives its last four digits from an optional Contact column", () => {
     const { rows } = parseAirbnbCsv(`${HEADER},Contact\n${reservation()},+63 (917) 123-0042`);
     expect(rows[0].passcodeSuffix).toBe("0042");
-    expect(JSON.stringify(rows)).not.toContain("917");
-    expect(rows[0]).not.toHaveProperty("contactInfo");
+    expect(rows[0].contactInfo).toBe("+639171230042");
   });
 
   it("accepts a sanitized suffix column without a full phone number", () => {
@@ -63,13 +62,21 @@ describe("parseAirbnbCsv", () => {
   it.each(["", "name@example.com", "***0042", "1234", "123-abc-4567"])("does not guess a suffix from %s", (contact) => {
     const { rows } = parseAirbnbCsv(`${HEADER},Contact\n${reservation()},${contact}`);
     expect(rows[0].passcodeSuffix).toBeUndefined();
+    expect(rows[0].contactInfo).toBeUndefined();
   });
 
   it("leaves conflicting suggestions unset instead of choosing one", () => {
     const { rows, problems } = parseAirbnbCsv(`${HEADER},Contact\n${reservation()},+639171230042\n${reservation()},+639171230043`);
     expect(rows).toHaveLength(1);
     expect(rows[0].passcodeSuffix).toBeUndefined();
+    expect(rows[0].contactInfo).toBeUndefined();
     expect(problems.join(" ")).toMatch(/conflicting contact details/);
+  });
+
+  it("rejects conflicting full phone numbers even when their suffixes agree", () => {
+    const { rows } = parseAirbnbCsv(`${HEADER},Contact\n${reservation()},+639171230042\n${reservation()},+639181230042`);
+    expect(rows[0].contactInfo).toBeUndefined();
+    expect(rows[0].passcodeSuffix).toBeUndefined();
   });
 
   it("sorts by check-in", () => {
@@ -130,6 +137,18 @@ describe("planImport", () => {
 
   it("skips a confirmation code that was imported before", () => {
     expect(planImport(rows, [stored({ confirmationCode: "HMAAAAAAA1" })])[0].action).toBe("skip");
+  });
+
+  it("offers a pending reservation for a later paid import by exact code", () => {
+    expect(planImport(rows, [stored({ confirmationCode: "HMAAAAAAA1", paymentStatus: "pending" })])[0])
+      .toMatchObject({ action: "update", bookingId: "b1" });
+  });
+
+  it("offers contact-only enrichment for an already paid stay with no contact", () => {
+    const incoming = [{ ...rows[0], contactInfo: "+639171230042" }];
+    expect(planImport(incoming, [stored({ confirmationCode: "HMAAAAAAA1" })])[0].action).toBe("update");
+    expect(planImport(incoming, [stored({ confirmationCode: "HMAAAAAAA1", contactInfo: "+639181230042" })])[0].action).toBe("skip");
+    expect(planImport(incoming, [stored({ confirmationCode: "HMAAAAAAA1", checkOut: "2026-09-15" })])[0].action).toBe("skip");
   });
 
   it("does not link a booking that already carries a different code (and won't double-book it)", () => {
